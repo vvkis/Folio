@@ -555,7 +555,9 @@
             check(!current.searching && current.query.isEmpty && host.frame == originalFrame, "dismiss toolbar search")
             await pause(400)
             editBook { $0.setPin(true, at: 0) }
-            let oldPaths = panes.map(\.here)
+            var expectedPaths = panes.map(\.here)
+            // Returning to the workspace opens its pinned directory only in the focused pane.
+            expectedPaths[preferences.active] = book.tab.location
             let originalID = book.tab.id
             let originalFocus = preferences.active
             let baseDir = FileManager.default.currentDirectoryPath
@@ -576,8 +578,8 @@
             check(book.space.tabs.count == 1 && book.tab.pinned, "switch back to original workspace")
             await pause(600)
             check(
-                book.tab.id == originalID && panes.map(\.here) == oldPaths && preferences.layout == 4
-                    && preferences.active == originalFocus, "restore split and focus")
+                book.tab.id == originalID && panes.map(\.here) == expectedPaths && preferences.layout == 4
+                    && preferences.active == originalFocus, "restore pin in focused pane and preserve other paths and layout")
             toggleSidebar()
             check(sidebar.isHidden && host.frame.minX == 0, "hide navigation")
             toggleSidebar()
