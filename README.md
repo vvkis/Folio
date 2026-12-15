@@ -11,13 +11,19 @@ macOS 原生多窗格文件浏览器，用 Swift、AppKit 和 SwiftUI 构建。�
 
 ## 安装
 
-需要 macOS 14 或更高版本。预编译包适用于 Apple 芯片（arm64）。在 [Releases](https://github.com/vvkis/Folio/releases) 下载应用 ZIP 和同版的 `SHA256SUMS.txt`，在下载目录运行以下命令核对文件。
+适用于 **Apple 芯片 Mac（arm64），macOS 14 及以上**。
+
+1. [下载 Folio 1.0.0（DMG）](https://github.com/vvkis/Folio/releases/download/v1.0.0/Folio-1.0.0-macOS-arm64.dmg)，双击打开磁盘映像。
+2. 将 `Folio.app` 拖到同一窗口中的「应用程序」文件夹。
+3. 推出 Folio 磁盘映像，从「应用程序」启动 Folio。
+
+如需在打开前校验文件，请同时下载 [SHA-256 校验文件](https://github.com/vvkis/Folio/releases/download/v1.0.0/Folio-1.0.0-macOS-arm64.dmg.sha256)，在下载目录执行以下命令。
 
 ```sh
-shasum -a 256 -c SHA256SUMS.txt
+shasum -a 256 -c Folio-1.0.0-macOS-arm64.dmg.sha256
 ```
 
-解压后将 `Folio.app` 拖入「应用程序」。应用仅做本地临时签名，未经 Apple 公证，macOS 可能阻止直接打开。也可以从源码构建。
+应用仅做本地临时签名，未经 Apple 公证，macOS 可能阻止直接打开。也可以从源码构建。
 
 ## 从源码构建
 
@@ -27,6 +33,8 @@ shasum -a 256 -c SHA256SUMS.txt
 ./scripts/build-app.sh
 open dist/Folio.app
 ```
+
+运行 `./scripts/build-dmg.sh` 可构建应用并在 `dist/v<版本号>/` 生成 DMG 和校验文件。
 
 构建需要 Swift 6 工具链和 macOS SDK。脚本使用本机架构编译，并对应用做本地临时签名。应用未做 Apple 公证。首次访问下载、文稿或桌面时，macOS 可能请求文件夹访问权限。
 
