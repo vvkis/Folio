@@ -1,0 +1,14 @@
+.build/
+.swiftpm/
+dist/
+.DS_Store
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.sqlite*
+known_hosts
+session.json
+/docs/Folio-preview.png
+/docs/Folio-toolbar.png
