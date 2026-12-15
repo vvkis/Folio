@@ -4,10 +4,10 @@ import SwiftUI
 @MainActor
 final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitViewDelegate, NSSearchFieldDelegate
 {
-    var preferences = Preferences.load()
+    let sessionStore = SessionStore()
+    var preferences = Preferences.initial
     var panes = [Pane]()
     lazy var book = WorkspaceBook(preferences)
-    var switching = false
     let sideState = SidebarState()
     lazy var sidebar = NSHostingView(rootView: Sidebar(browser: self, state: sideState))
     let backing = NSVisualEffectView()
@@ -72,20 +72,32 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
                 return
             }
         #endif
+        preferences = sessionStore.load()
         setup()
+        if let warning = sessionStore.warning {
+            let alert = NSAlert()
+            alert.messageText = "Folio 配置恢复"
+            alert.informativeText = warning
+            alert.beginSheetModal(for: window)
+        }
     }
     func setup() {
         if let saved = preferences.library, saved.valid {
             book = saved
-            book.restore(&preferences)
         }
         preferences.library = nil
         window.quickLook = preview
         window.isReleasedWhenClosed = false
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.toolbarStyle = .unified
+        window.toolbar = NSToolbar(identifier: "FolioTitlebar")
+        window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = false
-        window.minSize = NSSize(width: 860, height: 515)
+        window.collectionBehavior = [.fullScreenPrimary, .fullScreenAllowsTiling]
+        window.tabbingMode = .disallowed
+        window.minSize = NSSize(width: 660, height: 515)
+        window.minFullScreenContentSize = window.minSize
         window.contentView = canvas
         window.center()
         if !testMode { window.setFrameAutosaveName("FolioMain") }
@@ -106,6 +118,7 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
         toggleSide.contentTintColor = .labelColor
         host.paint(.controlBackgroundColor.withAlphaComponent(0.25))
         panes = (0..<4).map { Pane(self, index: $0) }
+        if current.here == book.tab.location { current.tabID = book.tab.id }
         window.delegate = self
         watchFileDates()
         setupTools()
@@ -113,14 +126,16 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
         arrange()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .keyUp]) {
             [weak self] e in
             guard let self else { return e }
+            if e.type == .keyUp { return self.preview.releaseSpace(e) ? nil : e }
             self.hint.dismiss()
             if self.handleSettingsEvent(e) { return nil }
             if self.preview.handles(e) { return nil }
             guard e.window === self.window, self.window.attachedSheet == nil else { return e }
             if e.type == .keyDown { return self.handle(e) ? nil : e }
+            if self.handleTitleBar(e) { return nil }
             let point = self.canvas.superview?.convert(e.locationInWindow, from: nil) ?? e.locationInWindow
             if e.type == .leftMouseDown || e.type == .rightMouseDown {
                 let location = self.canvas.convert(e.locationInWindow, from: nil)
@@ -141,6 +156,28 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
             return e
         }
         focus(preferences.active)
+    }
+
+    // The toolbar extends into the title bar. Leave the traffic lights and
+    // controls entirely to AppKit, including the system green-button menu.
+    func handleTitleBar(_ event: NSEvent) -> Bool {
+        guard event.type == .leftMouseDown else { return false }
+        let point = canvas.convert(event.locationInWindow, from: nil)
+        guard point.y >= 0, point.y < 54, point.x > 80,
+              !([toggleSide, searchSurface] + toolSurfaces).contains(where: {
+                  !$0.isHidden && $0.frame.contains(point)
+              }) else { return false }
+        if event.clickCount == 2 {
+            // Zoom fills this desktop, unlike toggleFullScreen which creates a Space.
+            if !window.styleMask.contains(.fullScreen) { window.performZoom(nil) }
+        } else if !window.styleMask.contains(.fullScreen) {
+            window.performDrag(with: event)
+        }
+        return true
+    }
+
+    func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
+        window.screen?.visibleFrame ?? newFrame
     }
 
     func setupTools() {
@@ -188,16 +225,12 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
         resize()
     }
 
+    func applicationDidResignActive(_ notification: Notification) { preview.cancelHeldSpace() }
     func windowDidResignKey(_ notification: Notification) { hint.dismiss() }
     func resize() {
         hint.dismiss()
         let w = canvas.bounds.width
         let h = canvas.bounds.height
-        for (i, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
-            if let b = window.standardWindowButton(kind), let parent = b.superview {
-                b.setFrameOrigin(NSPoint(x: 17 + CGFloat(i) * 20, y: parent.bounds.height - 37))
-            }
-        }
         let side: CGFloat = book.hidden ? 0 : min(212, max(174, w * 0.168)).rounded()
         sidebar.isHidden = book.hidden
         navigation.isHidden = book.hidden
@@ -224,6 +257,9 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
     func windowDidResize(_ notification: Notification) { resize() }
 
     func arrange() {
+        if preferences.layout > 1 && preferences.active >= preferences.layout {
+            preferences.active = preferences.layout - 1
+        }
         building = true
         defer { building = false }
         for split in splits.values { split.delegate = nil }
@@ -235,6 +271,7 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
                 preview.invalidate(p)
             }
             p.removeFromSuperview()
+            p.autoresizingMask = []
         }
         host.subviews = []
         splits = [:]
@@ -242,8 +279,9 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
             let view = Divider(frame: host.bounds.insetBy(dx: 9, dy: 5))
             view.isVertical = name == "main"
             view.dividerStyle = .thin
-            view.addArrangedSubview(first)
-            view.addArrangedSubview(second)
+            view.addSubview(first)
+            view.addSubview(second)
+            view.fitPanes()
             splits[name] = view
             view.delegate = self
             return view
@@ -259,11 +297,6 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
         host.addSubview(root)
         root.frame = host.bounds.insetBy(dx: 9, dy: 5)
         root.autoresizingMask = [.width, .height]
-        for name in ["main", "left", "right"] {
-            guard let view = splits[name] else { continue }
-            let length = view.isVertical ? view.bounds.width : view.bounds.height
-            view.setPosition((length - view.dividerThickness) * (preferences.ratios[name] ?? 0.5), ofDividerAt: 0)
-        }
         for pane in v {
             pane.activate()
             if pane.watch == nil { pane.watchDirectory() }
@@ -275,23 +308,25 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
         _ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat,
         ofSubviewAt dividerIndex: Int
     ) -> CGFloat {
-        splitView.isVertical ? 290 : 140
+        (splitView as? Divider)?.minimum ?? proposedMinimumPosition
     }
     func splitView(
         _ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat,
         ofSubviewAt dividerIndex: Int
     ) -> CGFloat {
-        splitView.isVertical ? splitView.bounds.width - 295 : splitView.bounds.height - 145
+        guard let split = splitView as? Divider else { return proposedMaximumPosition }
+        return split.available - split.minimum
     }
     func splitViewDidResizeSubviews(_ notification: Notification) {
-        guard !building, let split = notification.object as? NSSplitView,
-            let key = splits.first(where: { $0.value === split })?.key, let first = split.subviews.first
-        else { return }
-        let size = split.isVertical ? split.bounds.width : split.bounds.height
+        guard !building, let split = notification.object as? Divider, !split.fitting,
+            let first = split.subviews.first,
+            split.available > 0 else { return }
         let length = split.isVertical ? first.frame.width : first.frame.height
-        guard size > 5 && length > 0 else { return }
-        preferences.ratios[key] = length / (size - split.dividerThickness)
-        saveSoon()
+        guard length >= split.minimum - 1, split.available - length >= split.minimum - 1 else { return }
+        // AppKit also sends this notification after a window resize. A
+        // temporary minimum-width clamp must not replace the user's ratio.
+        guard abs(length - split.preferredLength) > 0.5 else { return }
+        split.ratio = length / split.available
     }
 
     func zoom() {
@@ -302,6 +337,9 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
     func focus(_ i: Int) {
         if preferences.active != i { preview.dismiss() }
         preferences.active = i
+        if let id = current.tabID, let selected = book.space.tabs.firstIndex(where: { $0.id == id }) {
+            book.space.selected = selected
+        }
         for pane in panes { pane.syncFocus() }
         let p = current
         switch p.options.mode {
@@ -312,7 +350,7 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
         sync()
     }
     func sync() {
-        guard panes.count == 4, !switching else { return }
+        guard panes.count == 4 else { return }
         sideState.update(self)
         let p = current
         title.stringValue = p.here.name
@@ -336,7 +374,7 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
         modes.selection = Mode.allCases.firstIndex(of: p.options.mode) ?? 1
         let previewable = p.online && p.selected != nil
         actions.buttons[0].isEnabled = previewable
-        actions.buttons[0].setAccessibilityHelp(previewable ? "快速查看选中项 · 空格" : "选中文件或文件夹后可预览 · 空格")
+        actions.buttons[0].setAccessibilityHelp(previewable ? "轻按空格切换预览，长按松开即关闭" : "选中文件或文件夹后可预览 · 空格")
         actions.buttons[1].isEnabled = p.online && !p.busy
         actions.buttons[1].setAccessibilityHelp(p.busy ? "正在切换目录" : p.online ? "用 " + preferences.terminal + " 打开当前目录 · ⌃⌥T" : "目录不可用")
         tools.selection = showHidden ? 0 : -1
@@ -434,7 +472,7 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
         captureTab()
         var snapshot = preferences
         snapshot.library = book
-        do { try snapshot.save() } catch { status.stringValue = "配置未能保存 · " + error.localizedDescription }
+        do { try sessionStore.save(snapshot) } catch { status.stringValue = "配置未能保存 · " + error.localizedDescription }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) {
@@ -448,6 +486,31 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
     }
 }
 final class Divider: NSSplitView {
+    var ratio: CGFloat = 0.5
+    var fitting = false
+    var available: CGFloat { max(0, (isVertical ? bounds.width : bounds.height) - dividerThickness) }
+    var minimum: CGFloat { min(isVertical ? 290 : 140, floor(available / 2)) }
+    var preferredLength: CGFloat {
+        min(available - minimum, max(minimum, (available * ratio).rounded()))
+    }
+
+    // Reused panes can arrive with a full-window frame or a zero width from a
+    // previous split. Always derive both frames from the new container.
+    func fitPanes() {
+        guard subviews.count == 2, !fitting else { return }
+        fitting = true
+        defer { fitting = false }
+        let length = preferredLength
+        let rest = available - length
+        if isVertical {
+            subviews[0].box(0, 0, length, bounds.height)
+            subviews[1].box(length + dividerThickness, 0, rest, bounds.height)
+        } else {
+            subviews[0].box(0, 0, bounds.width, length)
+            subviews[1].box(0, length + dividerThickness, bounds.width, rest)
+        }
+    }
+    override func resizeSubviews(withOldSize oldSize: NSSize) { fitPanes() }
     override var dividerThickness: CGFloat { 8 }
     override var dividerColor: NSColor { .clear }
 }

@@ -19,6 +19,180 @@
             snapshot(canvas, "window")
             let p = current
             check(p.online && p.list.numberOfRows > 0, "local listing")
+            if CommandLine.arguments.contains("--check-space") {
+                focus(2)
+                let docs = current
+                guard let doc = docs.visible.first(where: { $0.entry.name.hasSuffix(".md") }) else { exit(1) }
+                docs.list.selectRowIndexes([docs.list.row(forItem: doc)], byExtendingSelection: false)
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                await pause(200)
+                let panel = QLPreviewPanel.shared()!
+                func post(_ type: NSEvent.EventType, _ target: NSWindow, code: UInt16 = 49,
+                          repeated: Bool = false) {
+                    let text = code == 49 ? " " : ""
+                    let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
+                        context: nil, characters: text, charactersIgnoringModifiers: text,
+                        isARepeat: repeated, keyCode: code)!
+                    NSApp.postEvent(event, atStart: false)
+                }
+                post(.keyDown, window)
+                post(.keyUp, window)
+                await pause(650)
+                check(preview.visible && panel.dataSource === preview, "tap keeps Quick Look open")
+                post(.keyDown, panel)
+                post(.keyUp, window)
+                await pause()
+                check(!preview.visible, "second tap dismisses")
+                post(.keyDown, window)
+                await pause(450)
+                post(.keyDown, panel, repeated: true)
+                post(.keyDown, panel, repeated: true)
+                await pause(120)
+                check(preview.visible, "auto-repeat cannot toggle")
+                post(.keyDown, panel, code: 126)
+                await pause(250)
+                check(preview.currentURL?.pathExtension == "html", "arrows while holding")
+                post(.keyUp, panel)
+                await pause()
+                check(!preview.visible, "release in Quick Look closes held preview")
+                post(.keyDown, window)
+                await pause(400)
+                post(.keyDown, panel, code: 53)
+                await pause()
+                post(.keyDown, window, repeated: true)
+                post(.keyUp, window)
+                await pause(150)
+                check(!preview.visible, "Esc cancels hold without repeat reopening")
+                quick()
+                await pause(400)
+                post(.keyUp, panel)
+                await pause(100)
+                check(preview.visible, "unrelated release leaves toolbar preview open")
+                preview.dismiss()
+                NSApp.terminate(nil)
+                return
+            }
+            if CommandLine.arguments.contains("--check-eject") {
+                let path = ProcessInfo.processInfo.environment["FOLIO_EJECT_FIXTURE"] ?? ""
+                guard path.hasPrefix("/Volumes/FolioTest-"),
+                      let volume = sideState.volumes.first(where: { $0.target.path == path && $0.ejectDevice != nil })
+                else { check(false, "missing disposable image"); return }
+                check(sideState.volumes.contains { $0.target.path == "/" && $0.ejectDevice == nil }, "no system eject")
+                let left = current.here
+                focus(1)
+                current.navigate(volume.target)
+                await pause()
+                check(current.online && current.here == volume.target, "browse mounted installer")
+                FileHandle.standardError.write(Data("window id \(window.windowNumber)\n".utf8))
+                await pause(700)
+                ejectFocusedVolume()
+                check(sideState.ejecting.contains(volume.id), "eject command started")
+                for _ in 0..<80 {
+                    if !sideState.volumes.contains(volume) && sideState.ejecting.isEmpty { break }
+                    await pause(100)
+                }
+                check(!sideState.volumes.contains(volume) && !FileManager.default.fileExists(atPath: path), "eject removes volume")
+                check(!current.online && panes[0].here == left && panes[0].online, "only affected pane goes offline")
+                NSApp.terminate(nil)
+                return
+            }
+            if CommandLine.arguments.contains("--check-layout") {
+                func fits(_ n: Int) -> Bool {
+                    let frames = shown.map { panes[$0].convert(panes[$0].bounds, to: host) }
+                    return frames.count == n && frames.enumerated().allSatisfy { i, frame in
+                        frame.width >= 220 && frame.height >= 139 && host.bounds.contains(frame)
+                            && !frames.prefix(i).contains(where: { $0.intersects(frame) })
+                    }
+                }
+                for n in [1, 2, 3, 4, 1, 2, 4, 2] {
+                    preferences.layout = n
+                    arrange()
+                    await pause(100)
+                    check(fits(n), "visible, non-overlapping panes x\(n)")
+                }
+                let originalFrame = window.frame
+                splits["main"]!.setPosition(405, ofDividerAt: 0)
+                await pause(150)
+                check(abs(panes[0].frame.width - 405) <= 1, "divider adjustment")
+                window.setContentSize(window.minSize)
+                await pause()
+                check(fits(2), "minimum width")
+                window.setFrame(originalFrame, display: true)
+                await pause()
+                check(fits(2) && abs(panes[0].frame.width - 405) < 2, "restore divider")
+                focus(1)
+                check(abs(panes[0].frame.width - 405) <= 1, "focus retains temporary size")
+                let originalTab = book.tab.id
+                newTab()
+                selectTab(book.space.tabs.firstIndex { $0.id == originalTab }!)
+                await pause()
+                check(fits(2) && abs(panes[0].frame.width - 405) <= 1, "directory tabs keep the split")
+                splits["main"]!.setPosition(405, ofDividerAt: 0)
+                let first = panes[0].here
+                let second = current.here
+                let other = panes[2].here
+                setWorkspaceFolder(other, pinned: true)
+                selectTab(book.space.pinIndex(for: other)!)
+                await pause()
+                check(current.here == other && panes[0].here == first && fits(2), "pin opens in focused pane")
+                check(abs(panes[0].frame.width - 405) <= 1, "folder changes keep temporary size")
+
+                current.navigate(second)
+                await pause()
+                check(!book.tab.pinned && current.index == 1 && panes[0].here == first && current.here == second
+                      && book.space.pinIndex(for: other) != nil && fits(2), "leave pinned pane without losing split")
+                preferences.layout = 4
+                arrange()
+                focus(3)
+                zoom()
+                zoom()
+                check(fits(4) && current.index == 3, "restore four panes after zoom")
+                check(abs(panes[0].frame.width - panes[1].frame.width) <= 1 &&
+                      abs(panes[1].frame.height - panes[3].frame.height) <= 1, "four equal panes")
+                let unchanged = Array(panes.prefix(3).map(\.here))
+                let pinIndex = book.space.pinIndex(for: other)!
+                selectTab(pinIndex)
+                await pause()
+                check(current.index == 3 && current.here == other && fits(4) &&
+                      Array(panes.prefix(3).map(\.here)) == unchanged, "fourth pane opens directory without layout change")
+                focus(0)
+                selectTab(pinIndex)
+                await pause()
+                check(current.here == other && panes[3].here == other && fits(4), "repeat same pin in another pane")
+                preferences.layout = 2
+                arrange()
+                focus(0)
+                check(shown == [0, 1] && fits(2), "focus keeps visible slots stable")
+                let green = window.standardWindowButton(.zoomButton)!
+                check(green.superview!.bounds.contains(green.frame) && green.isEnabled &&
+                      window.collectionBehavior.contains([.fullScreenPrimary, .fullScreenAllowsTiling]), "native green button")
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                await pause(300)
+                FileHandle.standardError.write(Data("window id \(window.windowNumber)\n".utf8))
+                await pause(850)
+                func doubleClickTitle() async {
+                    let event = NSEvent.mouseEvent(with: .leftMouseDown,
+                        location: title.convert(NSPoint(x: 6, y: 8), to: nil), modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 2, clickCount: 2, pressure: 1)!
+                    NSApp.postEvent(event, atStart: false)
+                    await pause(1300)
+                }
+                let beforeZoom = window.frame
+                let desktop = window.screen!.visibleFrame
+                let windowID = window.windowNumber
+                await doubleClickTitle()
+                check(!window.styleMask.contains(.fullScreen) && window.windowNumber == windowID &&
+                      window.frame.equalTo(desktop) && fits(2), "double-click fills same desktop")
+                await doubleClickTitle()
+                check(!window.styleMask.contains(.fullScreen) && window.windowNumber == windowID &&
+                      window.frame.equalTo(beforeZoom) && fits(2), "double-click restores original frame")
+                NSApp.terminate(nil)
+                return
+            }
             if CommandLine.arguments.contains("--check-settings") {
                 func click(_ view: NSView, _ point: NSPoint? = nil) async {
                     let target = view.window!
@@ -273,7 +447,7 @@
             zoom()
             preferences.layout = 2
             arrange()
-            check(shown == [0, 3] && preferences.active == 3, "layout focus")
+            check(shown == [0, 1] && preferences.active == 1, "layout focus")
             preferences.layout = 4
             arrange()
             await pause()
@@ -388,7 +562,7 @@
             newTab(at: Location(path: baseDir + "/Sources"))
             await pause(400)
             check(
-                book.space.tabs.count == 2 && current.here.path == baseDir + "/Sources" && preferences.layout == 1,
+                book.space.tabs.count == 2 && current.here.path == baseDir + "/Sources" && preferences.layout == 4,
                 "independent tab")
             editBook { $0.tab.title = "源代码" }
             createSpace("开发", copy: true)
@@ -417,7 +591,6 @@
             selectTab(0)
             await pause(600)
             snapshot(canvas, "workspace")
-            // A pinned pane redirects navigation to a new single-pane tab.
             editBook { $0.setPin(false, at: 0) }
             await exerciseSizes(check)
             NSApp.terminate(nil)

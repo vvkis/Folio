@@ -22,6 +22,8 @@ final class Preview: NSObject, @preconcurrency QLPreviewPanelDataSource, @precon
     private weak var panel: QLPreviewPanel?
     private var transfer: Task<Void, Never>?
     private var ticket = UUID()
+    private var spaceDownAt: TimeInterval?
+    private static let holdDuration: TimeInterval = 0.30
     private var temporary: URL?
     private var item: NSURL?
     private var node: Node?
@@ -144,6 +146,24 @@ final class Preview: NSObject, @preconcurrency QLPreviewPanelDataSource, @precon
         temporary = nil
     }
 
+    func startSpacePreview(_ pane: Pane, _ selected: Node, at timestamp: TimeInterval) {
+        spaceDownAt = timestamp
+        show(pane, selected)
+    }
+
+    // The key can go down in the browser and come up in Quick Look or the
+    // download panel. Keep the press alive when arrow keys change the item.
+    func releaseSpace(_ event: NSEvent) -> Bool {
+        guard event.keyCode == 49, let start = spaceDownAt else { return false }
+        spaceDownAt = nil
+        if event.timestamp - start >= Self.holdDuration { dismiss() }
+        return true
+    }
+
+    func cancelHeldSpace() {
+        if spaceDownAt != nil { dismiss() }
+    }
+
     func handles(_ e: NSEvent) -> Bool {
         guard visible, e.type == .keyDown, let pane,
             e.window === panel || e.window === downloading || e.window === pane.window,
@@ -151,7 +171,9 @@ final class Preview: NSObject, @preconcurrency QLPreviewPanelDataSource, @precon
         else { return false }
         if e.window?.firstResponder is NSTextView && e.window === pane.window { return false }
         switch e.keyCode {
-        case 49, 53: dismiss()
+        case 49:
+            if !e.isARepeat { dismiss() }
+        case 53: dismiss()
         case 123...126:
             guard let node else { return true }
             let entries = pane.itemsForPreview(node)
@@ -180,6 +202,7 @@ final class Preview: NSObject, @preconcurrency QLPreviewPanelDataSource, @precon
     }
     func invalidate(_ p: Pane) { if pane === p { dismiss() } }
     @objc func dismiss() {
+        spaceDownAt = nil
         if panel?.isVisible == true { panel?.close() }
         clear()
         node = nil
@@ -187,6 +210,7 @@ final class Preview: NSObject, @preconcurrency QLPreviewPanelDataSource, @precon
     }
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? QLPreviewPanel) === panel {
+            spaceDownAt = nil
             clear()
             node = nil
             pane = nil

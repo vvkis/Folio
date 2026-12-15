@@ -179,7 +179,6 @@ struct Preferences: Codable {
     }
     var layout = 3
     var active = 0
-    var ratios = ["main": 0.53, "left": 0.5, "right": 0.5]
     var terminal = "iTerm2"
     var defaults = Options()
     var servers = [Server]()
@@ -197,35 +196,32 @@ struct Preferences: Codable {
     }
 
     func visible(zoom: Bool) -> [Int] {
-        if zoom { return [active] }
-        var indices = Array(0..<layout)
-        if !indices.contains(active) { indices[indices.count - 1] = active }
-        return indices
+        if zoom || layout == 1 { return [active] }
+        return Array(0..<layout)
     }
 
     static let home = FileManager.default.homeDirectoryForCurrentUser
     static let support = home.appendingPathComponent("Library/Application Support/Folio")
     static var file: URL { support.appendingPathComponent("session.json") }
 
-    static func load() -> Preferences {
-        if let data = try? Data(contentsOf: file),
-            let saved = try? JSONDecoder().decode(Self.self, from: data),
-            saved.panes.count == 4, (1...4).contains(saved.layout), (0..<4).contains(saved.active),
-            (0...2).contains(saved.defaults.scale),
-            saved.panes.allSatisfy({ $0.directories.values.allSatisfy { (0...2).contains($0.options.scale) } })
-        {
-            return saved
-        }
+    var valid: Bool {
+        panes.count == 4 && (1...4).contains(layout) && panes.indices.contains(active)
+            && (0...2).contains(defaults.scale) && library?.valid != false
+            && panes.allSatisfy { $0.directories.values.allSatisfy { (0...2).contains($0.options.scale) } }
+    }
+
+    static var initial: Self {
         return Preferences(paths: [
             home.path,
             home.path + "/Downloads", home.path + "/Documents", home.path + "/Desktop",
         ])
     }
 
-    func save(to url: URL = Self.file) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700])
+    func save(to url: URL) throws {
+        try encodedSession().write(to: url, options: .atomic)
+    }
+
+    func encodedSession() throws -> Data {
         var snapshot = self
         for i in panes.indices {
             for (key, state) in panes[i].directories where !state.options.retain {
@@ -233,7 +229,6 @@ struct Preferences: Codable {
             }
         }
         if var library = snapshot.library {
-            library.capture(snapshot)
             for i in library.spaces.indices {
                 for j in library.spaces[i].tabs.indices {
                     var states = library.spaces[i].tabs[j].panes
@@ -247,6 +242,7 @@ struct Preferences: Codable {
             }
             snapshot.library = library
         }
-        try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+        guard snapshot.valid else { throw Problem("工作区配置不完整") }
+        return try JSONEncoder().encode(snapshot)
     }
 }

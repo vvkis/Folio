@@ -23,6 +23,7 @@ final class Pane: Flipped {
     unowned let browser: Browser
     let index: Int
     var state: PaneState
+    var tabID: UUID?
     var here: Location { state.location }
     var options: Options { state.current.options }
     var server: Server? { browser.preferences.servers.first { $0.id == here.server } }
@@ -159,10 +160,15 @@ final class Pane: Flipped {
         updateBanner()
     }
 
-    func navigate(_ target: Location, _ direction: Int = 0, reveal: String? = nil, refresh: Bool = false) {
-        if !refresh, target != here, browser.book.tab.pinnedPane == index {
-            browser.newTab(at: target, reveal: reveal)
-            return
+    func navigate(_ target: Location, _ direction: Int = 0, reveal: String? = nil,
+                  refresh: Bool = false, openingEntry: Bool = false) {
+        if !refresh, !openingEntry, target != here, let tabID,
+           browser.book.space.tabs.contains(where: { $0.id == tabID && $0.pinned }) {
+            browser.captureTab()
+            let copy = BrowserTab(at: here, defaults: browser.preferences.defaults)
+            browser.book.add(copy)
+            self.tabID = copy.id
+            browser.sync()
         }
         cancel()
         let id = attempt
@@ -202,6 +208,7 @@ final class Pane: Flipped {
                 remote = connection
                 candidate = nil
                 state.arrive(actual, direction: direction, defaults: browser.preferences.defaults)
+                if let tabID { browser.book.capture(state, for: tabID, navigated: !openingEntry && !refresh) }
                 online = true
                 root = entries.map(Node.init)
                 prepared = connection == nil ? expected : nil

@@ -6,6 +6,7 @@ struct Place: Identifiable, Equatable {
     var icon: String
     var target: Location
     var id: String { target.key }
+    var ejectDevice: dev_t?
     init(_ title: String, _ icon: String, _ target: Location) {
         self.title = title
         self.icon = icon
@@ -24,7 +25,6 @@ struct SidebarData: Equatable {
         let index: Int
         let title: String
         let hint: String
-        let layout: Int
         let location: Location
         let pinned: Bool
     }
@@ -59,14 +59,13 @@ struct SidebarData: Equatable {
         next.location = browser.current.here
         next.spaces = book.spaces.map(\.name)
         next.space = book.index
-        next.selected = book.space.selected
+        next.selected = book.space.tabs.firstIndex { $0.id == browser.current.tabID && $0.location == next.location }
+            ?? book.space.tabs.firstIndex { $0.location == next.location } ?? -1
         next.tabs = book.space.tabs.enumerated().map { i, tab in
-            let active = i == next.selected
-            let loc = tab.pinnedLocation ?? (active ? next.location : tab.location)
-            let layout = active ? browser.preferences.layout : tab.layout
+            let loc = tab.location
             let hint = servers.first { $0.id == loc.server }.map { $0.title + " · " + loc.path } ?? loc.path
             return SidebarData.Tab(
-                id: tab.id, index: i, title: tab.title ?? title(loc), hint: hint, layout: layout,
+                id: tab.id, index: i, title: tab.title ?? title(loc), hint: hint,
                 location: loc, pinned: tab.pinned)
         }
         next.favorites = book.favorites.map { Place(title($0), $0.server == nil ? "folder" : "network", $0) }
@@ -77,19 +76,31 @@ struct SidebarData: Equatable {
         }
         if data != next { data = next }
     }
+    @Published var ejecting = Set<String>()
+    private var volumeRevision = 0
+
     nonisolated static func disks() -> [Place] {
-        let urls =
-            FileManager.default.mountedVolumeURLs(
-                includingResourceValuesForKeys: [.volumeLocalizedNameKey], options: [.skipHiddenVolumes]) ?? []
+        let keys: Set<URLResourceKey> = [.volumeLocalizedNameKey, .volumeIsEjectableKey, .volumeIsInternalKey]
+        let urls = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: Array(keys), options: [.skipHiddenVolumes]) ?? []
         return urls.filter { $0.path == "/" || $0.path.hasPrefix("/Volumes/") }.map { url in
-            let name =
-                (try? url.resourceValues(forKeys: [.volumeLocalizedNameKey]))?.volumeLocalizedName
-                ?? url.lastPathComponent
-            return Place(name, url.path == "/" ? "internaldrive" : "externaldrive", Location(path: url.path))
+            let info = try? url.resourceValues(forKeys: keys)
+            var place = Place(info?.volumeLocalizedName ?? url.lastPathComponent,
+                              url.path == "/" ? "internaldrive" : "externaldrive", Location(path: url.path))
+            var entry = stat()
+            if url.path.hasPrefix("/Volumes/"), info?.volumeIsEjectable == true, info?.volumeIsInternal != true,
+               stat(url.path, &entry) == 0 {
+                place.ejectDevice = entry.st_dev
+            }
+            return place
         }
     }
     func refreshVolumes() {
-        Task { volumes = await Task.detached(priority: .utility) { SidebarState.disks() }.value }
+        volumeRevision += 1
+        Task { [volumeRevision] in
+            let result = await Task.detached(priority: .utility) { SidebarState.disks() }.value
+            if volumeRevision == self.volumeRevision { volumes = result }
+        }
     }
 }
 
@@ -171,7 +182,13 @@ extension Browser {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
             state.refreshVolumes()
         }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { event in
+            if let url = event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
+                browser.volumeRemoved(Location(path: url.path))
+            }
+            state.refreshVolumes()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didRenameVolumeNotification)) { _ in
             state.refreshVolumes()
         }
     }
@@ -337,12 +354,8 @@ extension Browser {
                 browser.selectTab(tab.index)
             } label: {
                 HStack(spacing: 9) {
-                    Image(
-                        systemName: [
-                            "rectangle", "rectangle.split.2x1", "rectangle.split.2x1.fill", "square.grid.2x2",
-                        ][tab.layout - 1]
-                    )
-                    .frame(width: 18).foregroundStyle(active ? Color.blue : .secondary)
+                    Image(systemName: tab.location.server == nil ? "folder" : "network")
+                        .frame(width: 18).foregroundStyle(active ? Color.blue : .secondary)
                     HStack(spacing: 5) {
                         Text(tab.title).lineLimit(1).truncationMode(.middle).fontWeight(active ? .semibold : .regular)
                         if tab.pinned {
@@ -420,19 +433,40 @@ extension Browser {
     func placeRow(_ place: Place) -> some View {
         let target = place.target
         let selected = data.location == target
-        return SwiftUI.Button {
-            browser.current.navigate(target)
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: place.icon).foregroundStyle(.blue).frame(width: 18)
-                Text(place.title).lineLimit(1).truncationMode(.middle)
-                    .fontWeight(selected ? .semibold : .regular)
-                Spacer(minLength: 1)
-            }.padding(.horizontal, 14).frame(height: 30).contentShape(Rectangle())
+        let ejecting = state.ejecting.contains(place.id)
+        return HStack(spacing: 0) {
+            SwiftUI.Button {
+                browser.current.navigate(target)
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: place.icon).foregroundStyle(.blue).frame(width: 18)
+                    Text(place.title).lineLimit(1).truncationMode(.middle)
+                        .fontWeight(selected ? .semibold : .regular)
+                    Spacer(minLength: 1)
+                }.padding(.leading, 14).padding(.trailing, place.ejectDevice == nil ? 14 : 2)
+                    .frame(height: 30).contentShape(Rectangle())
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .help(target.path)
+            if place.ejectDevice != nil {
+                SwiftUI.Button { browser.eject(place) } label: {
+                    if ejecting {
+                        ProgressView().controlSize(.small).frame(width: 26, height: 26)
+                    } else {
+                        Image(systemName: "eject.fill").font(.system(size: 12))
+                            .frame(width: 26, height: 26).contentShape(Rectangle())
+                    }
+                }.foregroundStyle(.secondary).padding(.trailing, 5)
+                    .help("推出“\(place.title)”").accessibilityLabel("推出“\(place.title)”")
+            }
         }
+        .disabled(ejecting)
         .background(selected ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(target.path).contextMenu {
+        .contextMenu {
+            if place.ejectDevice != nil {
+                SwiftUI.Button("推出“\(place.title)”", systemImage: "eject.fill") { browser.eject(place) }
+                SwiftUI.Divider()
+            }
             SwiftUI.Button("在新标签页打开") { browser.newTab(at: target) }
             SwiftUI.Button("在下一窗格打开") { browser.openNext(from: browser.current, folder: target) }
             let pinned = data.tabs.contains { $0.pinned && $0.location == target }

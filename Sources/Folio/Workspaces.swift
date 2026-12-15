@@ -1,6 +1,7 @@
 import AppKit
 
-/// A tab owns the entire split layout. Only the foreground tab owns live views.
+/// A workspace entry opens one directory. Legacy pane snapshots are retained
+/// for compatibility, but window geometry belongs only to Preferences.
 struct BrowserTab: Codable, Identifiable {
     var id = UUID()
     var title: String?
@@ -10,27 +11,21 @@ struct BrowserTab: Codable, Identifiable {
         return panes[pinnedPane].location
     }
     var pinned: Bool { pinnedLocation != nil }
-    var layout: Int
     var active: Int
-    var ratios: [String: Double]
     var panes: [PaneState]
-    var location: Location { panes[active].location }
+    var location: Location { pinnedLocation ?? panes[active].location }
     var valid: Bool {
-        panes.count == 4 && panes.indices.contains(active) && (1...4).contains(layout)
+        panes.count == 4 && panes.indices.contains(active) && (pinnedPane == nil || pinnedLocation != nil)
             && panes.allSatisfy { $0.directories.values.allSatisfy { (0...2).contains($0.options.scale) } }
     }
 
     init(_ prefs: Preferences) {
-        layout = prefs.layout
         active = prefs.active
-        ratios = prefs.ratios
         panes = prefs.panes
     }
 
     init(at location: Location, defaults: Options) {
-        layout = 1
         active = 0
-        ratios = ["main": 0.53, "left": 0.5, "right": 0.5]
         panes = (0..<4).map { i in
             var pane = PaneState(location: i == 0 ? location : Location(path: Preferences.home.path))
             pane.current = DirectoryState(options: defaults)
@@ -109,18 +104,11 @@ struct WorkspaceBook: Codable {
     init(_ prefs: Preferences) {
         spaces = [Workspace(name: "默认工作区", tabs: [BrowserTab(prefs)])]
     }
-    mutating func capture(_ prefs: Preferences) {
-        var next = BrowserTab(prefs)
-        next.id = tab.id
-        next.title = tab.title
-        next.pinnedPane = tab.pinnedPane
-        tab = next
-    }
-    func restore(_ prefs: inout Preferences) {
-        prefs.layout = tab.layout
-        prefs.active = tab.active
-        prefs.ratios = tab.ratios
-        prefs.panes = tab.panes
+    mutating func capture(_ state: PaneState, for id: UUID, navigated: Bool = false) {
+        guard let i = space.tabs.firstIndex(where: { $0.id == id }) else { return }
+        let entry = space.tabs[i]
+        guard entry.location == state.location || (navigated && !entry.pinned) else { return }
+        spaces[index].tabs[i].panes[entry.pinnedPane ?? entry.active] = state
     }
     mutating func switchSpace(to next: Int, defaults: Options) {
         guard spaces.indices.contains(next), next != index else { return }
@@ -140,6 +128,7 @@ struct WorkspaceBook: Codable {
         guard group.tabs.indices.contains(index), group.tabs[index].pinned != pinned else { return }
         let selected = group.tabs[group.selected].id
         var tab = group.tabs.remove(at: index)
+        if let slot = tab.pinnedPane { tab.active = slot }
         tab.pinnedPane = pinned ? tab.active : nil
         group.tabs.insert(tab, at: group.pinCount)
         group.selected = group.tabs.firstIndex { $0.id == selected }!
@@ -205,37 +194,56 @@ extension Browser {
     func captureTab() {
         panes.forEach { $0.captureScroll() }
         preferences.panes = panes.map(\.state)
-        book.capture(preferences)
+        for pane in panes {
+            if let id = pane.tabID, !pane.busy { book.capture(pane.state, for: id) }
+        }
     }
-    func editBook(_ edit: (inout WorkspaceBook) -> Void) {
-        guard window.attachedSheet == nil && !switching && settingsWindow?.attachedSheet == nil else { return }
+    func editBook(reveal: String? = nil, _ edit: (inout WorkspaceBook) -> Void) {
+        guard window.attachedSheet == nil && settingsWindow?.attachedSheet == nil else { return }
         // A menu command can change tabs without a click in the browser.
         // The settings controls are bound to the pane that opened them.
         if settingsWindow != nil { closeSettings() }
         captureTab()
         let oldID = book.tab.id
+        let oldSpace = book.space.id
         edit(&book)
-        if oldID != book.tab.id {
-            switching = true
-            preview.dismiss()
-            for pane in panes {
-                pane.cancel()
-                pane.invalidateContent()
-                pane.remote?.stop()
-                pane.remote = nil
+        if oldSpace != book.space.id {
+            for pane in panes { pane.tabID = nil }
+            for case let split as Divider in splits.values {
+                split.ratio = 0.5
+                split.fitPanes()
             }
-            book.restore(&preferences)
-            zoomed = false
-            panes = (0..<4).map { Pane(self, index: $0) }
-            switching = false
-            resize()
-            arrange()
         }
+        if oldID != book.tab.id { openEntry(book.tab, reveal: reveal) }
         sync()
     }
+
+    private func openEntry(_ entry: BrowserTab, reveal: String? = nil) {
+        let pane = current
+        let target = entry.location
+        preview.dismiss()
+        // A newly focused pane can open the same entry again. Only the last
+        // pane bound to it updates the entry's saved directory.
+        for other in panes where other.tabID == entry.id { other.tabID = nil }
+        pane.tabID = entry.id
+        if pane.searching { endSearch() }
+        if pane.busy { pane.cancel() }
+        guard pane.here != target || !pane.online || reveal != nil else { return }
+        if pane.state.directories[target.key] == nil {
+            pane.state.directories[target.key] = entry.panes[entry.pinnedPane ?? entry.active].current
+        }
+        pane.navigate(target, reveal: reveal, openingEntry: true)
+    }
+
     func selectTab(_ index: Int) {
-        guard book.space.tabs.indices.contains(index), index != book.space.selected else { return }
-        editBook { $0.space.selected = index }
+        guard book.space.tabs.indices.contains(index), settingsWindow?.attachedSheet == nil else { return }
+        if index == book.space.selected {
+            captureTab()
+            openEntry(book.tab)
+            sync()
+        } else {
+            editBook { $0.space.selected = index }
+        }
     }
     func cycleTab(_ step: Int) {
         let count = book.space.tabs.count
@@ -243,13 +251,13 @@ extension Browser {
     }
     func newTab(at location: Location? = nil, reveal: String? = nil) {
         let tab = BrowserTab(at: location ?? current.here, defaults: preferences.defaults)
-        editBook { $0.add(tab) }
-        if let location, location.server != nil || reveal != nil, book.tab.id == tab.id { current.navigate(location, reveal: reveal) }
+        editBook(reveal: reveal) { $0.add(tab) }
     }
     func duplicateTab(_ index: Int) {
         editBook { book in
             var tab = book.space.tabs[index]
             tab.id = UUID()
+            tab.active = tab.pinnedPane ?? tab.active
             tab.pinnedPane = nil
             if let title = tab.title { tab.title = title + " 副本" }
             book.add(tab)

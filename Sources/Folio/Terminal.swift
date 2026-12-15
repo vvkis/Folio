@@ -84,6 +84,8 @@ extension Browser {
                 zoom()
             } else if current.busy {
                 current.cancel()
+            } else if window.styleMask.contains(.fullScreen) {
+                window.toggleFullScreen(nil)
             }
             return true
         }
@@ -116,7 +118,9 @@ extension Browser {
         }
         guard flags.isEmpty else { return false }
         if e.keyCode == 49 {
-            quick()
+            if !e.isARepeat, p.online, let selected = p.selected {
+                preview.startSpacePreview(p, selected, at: e.timestamp)
+            }
             return true
         }
         if e.keyCode == 36, let selected = p.selected {
@@ -149,8 +153,14 @@ extension Browser {
         app.addItem(ActionItem("设置…", key: ",") { [weak self] in self?.settings() })
         app.addItem(.separator())
         app.addItem(withTitle: "隐藏 Folio", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "隐藏 Folio", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = app.addItem(withTitle: "隐藏其他应用", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        app.addItem(withTitle: "全部显示", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(.separator())
         app.addItem(withTitle: "退出 Folio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = menu("文件")
+        file.addItem(withTitle: "推出", action: #selector(ejectFocusedVolume), keyEquivalent: "e").target = self
         file.addItem(ActionItem("打开文件夹…", key: "o") { [weak self] in self?.openFolder() })
         file.addItem(ActionItem("刷新", key: "r") { [weak self] in if let p = self?.current { p.forceRefresh() } })
         let terminal = ActionItem("在当前目录打开终端", key: "t") { [weak self] in self?.terminal() }
@@ -202,9 +212,17 @@ extension Browser {
         let view = menu("显示")
         hiddenItem.keyEquivalentModifierMask = [.command, .shift]
         view.addItem(hiddenItem)
+        let full = view.addItem(withTitle: "进入全屏幕", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        full.keyEquivalentModifierMask = [.command, .control]
         let go = menu("前往")
         go.addItem(ActionItem("后退", key: "[") { [weak self] in self?.travel(-1) })
         go.addItem(ActionItem("前进", key: "]") { [weak self] in self?.travel(1) })
+        let windows = menu("窗口")
+        windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windows.addItem(.separator())
+        windows.addItem(withTitle: "前置全部窗口", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = windows
         NSApp.mainMenu = bar
     }
 }

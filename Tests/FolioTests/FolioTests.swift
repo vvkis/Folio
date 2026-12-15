@@ -32,7 +32,7 @@ private func makeFolder() throws -> URL {
     var config = Preferences(paths: ["/a", "/a", "/c", "/d"])
     config.active = 3
     config.layout = 2
-    #expect(config.visible(zoom: false) == [0, 3])
+    #expect(config.visible(zoom: false) == [0, 1])
     #expect(config.visible(zoom: true) == [3])
     var first = config.panes[0]
     first.current.expanded.insert("/a/sub")
@@ -220,11 +220,12 @@ private func makeFolder() throws -> URL {
     defer { try? FileManager.default.removeItem(at: base) }
     var old = Preferences(paths: ["/a", "/b", "/c", "/d"])
     old.active = 2
-    old.ratios["main"] = 0.63
     old.panes[2].current.expanded = ["/c/child"]
     old.panes[1].current.options.retain = false
     old.panes[1].current.expanded = ["/b/temp"]
-    let legacy = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(old))
+    var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+    json["ratios"] = ["main": 0.63]
+    let legacy = try JSONDecoder().decode(Preferences.self, from: JSONSerialization.data(withJSONObject: json))
     #expect(legacy.library == nil)
     var book = WorkspaceBook(legacy)
     #expect(book.sections == [.workspace, .favorites, .locations])
@@ -238,7 +239,6 @@ private func makeFolder() throws -> URL {
     book.index = 1
     book.favorites = [remote, Location(path: "/a")]
     book.hidden = true
-    book.restore(&old)
     old.library = book
     let file = base.appendingPathComponent("session.json")
     try old.save(to: file)
@@ -252,7 +252,9 @@ private func makeFolder() throws -> URL {
     #expect(restored.favorites == [Location(path: "/a")] && restored.tab.location.server == nil)
     restored.close(1)
     restored.close(0)
-    #expect(restored.space.tabs.count == 1 && restored.tab.active == 2 && restored.tab.ratios["main"] == 0.63)
+    #expect(restored.space.tabs.count == 1 && restored.tab.active == 2)
+    let encoded = try String(contentsOf: file, encoding: .utf8)
+    #expect(!encoded.contains("\"ratios\""))
     #expect(restored.tab.panes[2].current.expanded.contains("/c/child"))
     #expect(restored.tab.panes[1].current.expanded.isEmpty)
 }
@@ -339,7 +341,7 @@ private func makeFolder() throws -> URL {
     let current = book.tab.id
     book.setPinnedFolder(code, pinned: true, defaults: Options())
     #expect(book.space.pinCount == 1 && book.tab.id == current && book.space.selected == 0)
-    book.capture(prefs)
+    book.capture(prefs.panes[0], for: book.tab.id)
     book.add(BrowserTab(at: code, defaults: Options()))
     #expect(book.space.selected == 1 && !book.tab.pinned)
     book.moveTab(from: 0, to: 2)
@@ -402,4 +404,96 @@ private func makeFolder() throws -> URL {
         #expect(try await index.find(query, fuzzy: false).isEmpty)
         #expect(try await index.find(query, fuzzy: false, includeHidden: true).count == 1)
     }
+}
+
+@Test func sessionUpgradeAndReinstall() throws {
+    let dir = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("session.json")
+    let backup = dir.appendingPathComponent("session.previous.json")
+    let first = SessionStore(file: file)
+    var prefs = first.load()
+    #expect(first.warning == nil)
+    prefs.layout = 2
+    prefs.active = 1
+    prefs.showHidden = true
+    prefs.fullDates = true
+    prefs.terminal = "系统终端"
+    prefs.servers = [Server(host: "example.invalid")]
+    prefs.folderLayouts = ["local:/a": ListLayout(widths: ["名称": 260])]
+    var book = WorkspaceBook(prefs)
+    book.setPin(true, at: 0)
+    book.favorites = [Location(path: "/a")]
+    book.spaces.append(Workspace(name: "另一个工作区", tabs: [BrowserTab(prefs)]))
+    prefs.library = book
+    try first.save(prefs)
+    let original = try Data(contentsOf: file)
+    let install = SessionStore(file: file)
+    let loaded = install.load()
+    #expect(install.warning == nil && loaded.library?.spaces.count == 2)
+    #expect(loaded.library?.tab.pinned == true && loaded.library?.favorites == book.favorites)
+    #expect(loaded.showHidden == true && loaded.fullDates == true && loaded.servers == prefs.servers)
+    #expect(loaded.terminal == prefs.terminal && loaded.folderLayouts == prefs.folderLayouts)
+    try install.save(loaded)
+    #expect(try Data(contentsOf: backup) == original)
+    let broken = Data("bad JSON".utf8)
+    try broken.write(to: file)
+    let recovery = SessionStore(file: file)
+    let restored = recovery.load()
+    #expect(recovery.warning != nil && restored.library?.tab.id == book.tab.id)
+    try recovery.save(restored)
+    let preserved = try #require(FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        .first { $0.lastPathComponent.hasPrefix("session.unreadable-") })
+    #expect(try Data(contentsOf: preserved) == broken)
+    #expect(SessionStore(file: file).load().library?.favorites == book.favorites)
+}
+
+@Test func sessionRefusesDestructiveFallback() throws {
+    let dir = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("session.json")
+    let store = SessionStore(file: file)
+    let initial = store.load()
+    let broken = Data("{}".utf8)
+    try broken.write(to: file)
+    #expect(throws: Problem.self) { try store.save(initial) }
+    let fallback = store.load()
+    #expect(store.warning != nil)
+    #expect(throws: Problem.self) { try store.save(fallback) }
+    #expect(try Data(contentsOf: file) == broken)
+}
+
+@Test func sessionFixtureRoundTrip() throws {
+    guard let path = ProcessInfo.processInfo.environment["FOLIO_SESSION_FIXTURE"] else { return }
+    let dir = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("session.json")
+    try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: file)
+    let store = SessionStore(file: file)
+    let value = store.load()
+    try #require(store.warning == nil && value.library?.valid == true)
+    try store.save(value)
+    let reloaded = SessionStore(file: file).load()
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let unchanged = try encoder.encode(value) == encoder.encode(reloaded)
+    #expect(unchanged)
+}
+
+@Test func legacyWorkspaceDirectories() throws {
+    var prefs = Preferences(paths: ["/a", "/b", "/c", "/d"])
+    prefs.active = 3
+    var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(BrowserTab(prefs))) as? [String: Any])
+    json["layout"] = 4
+    json["pinnedPane"] = 1
+    let old = try JSONDecoder().decode(BrowserTab.self, from: JSONSerialization.data(withJSONObject: json))
+    #expect(old.location.path == "/b")
+    var book = WorkspaceBook(prefs)
+    book.tab = old
+    book.capture(prefs.panes[3], for: old.id, navigated: true)
+    #expect(book.tab.location.path == "/b")
+    book.setPin(false, at: 0)
+    #expect(book.tab.location.path == "/b")
+    let saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(book.tab)) as? [String: Any])
+    #expect(saved["layout"] == nil)
 }
