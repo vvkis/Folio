@@ -2,7 +2,7 @@
 
 macOS 原生多窗格文件浏览器，用 Swift、AppKit 和 SwiftUI 构建。把项目目录、下载文件夹和远程服务器放在同一个窗口里，按 Tab 切换焦点，蓝框标出当前操作的窗格。
 
-[下载最新版](https://github.com/vvkis/Folio/releases/latest) · [常用操作](#常用操作) · [搜索语法](#全局搜索与索引) · [远程浏览](#远程浏览) · [设计文档](docs/finder-design.md)
+[下载最新版](https://github.com/vvkis/Folio/releases/latest) · [常用操作](#常用操作) · [搜索语法](#全局搜索与索引) · [远程浏览](#远程浏览) · [设计文档](docs/finder-design.md) · [MIT 许可证](LICENSE)
 
 - **并排浏览**　最多同时查看四个目录。按 ⌘⌥→ 在下一窗格打开当前目录，再进入子目录，原窗格仍保留上下文。
 - **恢复工作现场**　用工作区分开不同项目，固定常用标签，记住每个窗格的视图、选择和滚动位置。
@@ -130,3 +130,7 @@ swift build
 ```
 
 测试使用临时目录和系统自带的只读 SFTP 服务进程，不要求 SSH 账户。界面测试应从此项目根目录运行，需要图形登录会话，样例来自仓库中的 `Tests/Fixtures` 和 `docs`。它会打开测试窗口、验证多窗格与系统预览并在 `.build/` 生成截图，不会覆盖正式会话。
+
+## 许可证
+
+Folio 采用 [MIT 许可证](LICENSE) 开源。Copyright © 2026 vvkis.
