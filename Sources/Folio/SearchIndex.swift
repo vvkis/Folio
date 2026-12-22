@@ -110,8 +110,9 @@ struct SearchQuery {
         return Int64(value * unit)
     }
     var canRelax: Bool { !exact && terms.contains { $0.count >= 3 && $0.count <= 48 } }
-    func pattern(_ term: String, fuzzy: Bool, wildcard: String) -> String {
-        fuzzy && term.count >= 3 && term.count <= 48 ? term.map(String.init).joined(separator: wildcard) : term
+    func sqlPattern(_ term: String, fuzzy: Bool) -> String {
+        let separator = fuzzy && (3...48).contains(term.count) ? "%" : ""
+        return term.map { "!%_".contains($0) ? "!" + String($0) : String($0) }.joined(separator: separator)
     }
     func matches(_ hit: SearchHit, fuzzy: Bool = false) -> Bool {
         if let folders, folders != hit.folder { return false }
@@ -128,7 +129,8 @@ struct SearchQuery {
             return remaining.isEmpty
         }
     }
-    func spotlight(fuzzy: Bool) -> String {
+    enum NameScope { case any, prefix, whole }
+    func spotlight(fuzzy: Bool, scope: NameScope = .any) -> String {
         func escape(_ s: String) -> String {
             s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
                 .replacingOccurrences(of: "*", with: "\\*")
@@ -138,6 +140,10 @@ struct SearchQuery {
                 fuzzy && word.count >= 3 && word.count <= 48
                 ? word.map { escape(String($0)) }.joined(separator: "*") : escape(word)
             return "kMDItemFSName == \"*\(body)*\"cd"
+        }
+        if scope != .any && !terms.isEmpty {
+            let text = escape(terms.joined(separator: " ")) + (scope == .prefix ? "*" : "")
+            parts = ["kMDItemFSName == \"\(text)\"cd"]
         }
         if !extensions.isEmpty {
             parts.append(
@@ -240,19 +246,23 @@ actor SearchIndex {
         var bindings = [String]()
         var parts = [String]()
         for term in query.terms {
-            let literal = term.replacingOccurrences(of: "!", with: "!!").replacingOccurrences(of: "%", with: "!%")
-                .replacingOccurrences(of: "_", with: "!_")
-            let body = term == literal ? query.pattern(literal, fuzzy: fuzzy, wildcard: "%") : literal
+            let body = query.sqlPattern(term, fuzzy: fuzzy)
             parts.append("folded LIKE ? ESCAPE '!'")
             bindings.append("%" + body + "%")
         }
         if !query.extensions.isEmpty {
-            parts.append("(" + query.extensions.map { _ in "folded LIKE ?" }.joined(separator: " OR ") + ")")
-            bindings += query.extensions.map { "%." + $0 }
+            parts.append("(" + query.extensions.map { _ in "folded LIKE ? ESCAPE '!'" }.joined(separator: " OR ") + ")")
+            bindings += query.extensions.map { "%." + query.sqlPattern($0, fuzzy: false) }
         }
         if let folders = query.folders { parts.append(folders ? "folder=1" : "folder=0") }
         let filter = parts.isEmpty ? "" : " WHERE " + parts.joined(separator: " AND ")
-        let s = try statement("SELECT parent,name FROM files" + filter + " ORDER BY changed DESC")
+        var order = "changed DESC, parent, name"
+        if !query.terms.isEmpty {
+            let text = query.terms.joined(separator: " ")
+            order = "CASE WHEN folded=? THEN 0 WHEN folded LIKE ? ESCAPE '!' THEN 1 ELSE 2 END, " + order
+            bindings += [text, query.sqlPattern(text, fuzzy: false) + "%"]
+        }
+        let s = try statement("SELECT parent,name FROM files" + filter + " ORDER BY " + order)
         defer { sqlite3_finalize(s) }
         for (i, text) in bindings.enumerated() { bind(text, s, Int32(i + 1)) }
         var hits = [SearchHit]()

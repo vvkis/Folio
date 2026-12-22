@@ -9,10 +9,10 @@ struct SearchResults {
 }
 
 extension SearchIndex {
-    nonisolated static func systemHits(_ query: SearchQuery, fuzzy: Bool, includeHidden: Bool = false) async throws -> ([SearchHit], Bool) {
+    nonisolated static func systemHits(_ query: SearchQuery, fuzzy: Bool, includeHidden: Bool = false, scope: SearchQuery.NameScope = .any) async throws -> ([SearchHit], Bool) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-        process.arguments = ["-0", query.spotlight(fuzzy: fuzzy)]
+        process.arguments = ["-0", query.spotlight(fuzzy: fuzzy, scope: scope)]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -59,6 +59,16 @@ extension SearchIndex {
                 limited = clipped || items.count == 600
                 var seen = Set(items.map(\.path))
                 items += more.filter { seen.insert($0.path).inserted }
+                // mdfind streams in arbitrary order. Recover stronger matches only when truncated.
+                if clipped && !fuzzy && !q.terms.isEmpty {
+                    for scope in [SearchQuery.NameScope.prefix, .whole] {
+                        try Task.checkCancellation()
+                        let (preferred, truncated) = try await Self.systemHits(
+                            q, fuzzy: false, includeHidden: includeHidden, scope: scope)
+                        items += preferred.filter { seen.insert($0.path).inserted }
+                        if !truncated { break }
+                    }
+                }
             } catch { warning = error.localizedDescription }
             try Task.checkCancellation()
             if !items.isEmpty || !q.canRelax || fuzzy {
