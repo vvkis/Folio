@@ -2,7 +2,7 @@
 
 macOS 原生多窗格文件浏览器，用 Swift、AppKit 和 SwiftUI 构建。把项目目录、下载文件夹和远程服务器放在同一个窗口里，按 Tab 切换焦点，蓝框标出当前操作的窗格。
 
-[1.0.4 更新说明](https://github.com/vvkis/Folio/releases/tag/v1.0.4) · [下载最新版](https://github.com/vvkis/Folio/releases/latest) · [常用操作](#常用操作) · [搜索语法](#全局搜索与索引) · [远程浏览](#远程浏览) · [设计文档](docs/finder-design.md) · [MIT 许可证](LICENSE)
+[1.1.1 更新说明](https://github.com/vvkis/Folio/releases/tag/v1.1.1) · [下载最新版](https://github.com/vvkis/Folio/releases/latest) · [常用操作](#常用操作) · [搜索语法](#全局搜索与索引) · [远程浏览](#远程浏览) · [设计文档](docs/finder-design.md) · [MIT 许可证](LICENSE)
 
 - **并排浏览**　最多同时查看四个目录。按 ⌘⌥→ 在下一窗格打开当前目录，再进入子目录，原窗格仍保留上下文。
 - **恢复工作现场**　用工作区分开不同项目，固定常用标签，记住每个窗格的视图、选择和滚动位置。
@@ -13,14 +13,14 @@ macOS 原生多窗格文件浏览器，用 Swift、AppKit 和 SwiftUI 构建。�
 
 适用于 **Apple 芯片 Mac（arm64），macOS 14 及以上**。
 
-1. [下载 Folio 1.0.4（DMG）](https://github.com/vvkis/Folio/releases/download/v1.0.4/Folio-1.0.4-macOS-arm64.dmg)，双击打开磁盘映像。
+1. [下载 Folio 1.1.1（DMG）](https://github.com/vvkis/Folio/releases/download/v1.1.1/Folio-1.1.1-macOS-arm64.dmg)，双击打开磁盘映像。
 2. 将 `Folio.app` 拖到同一窗口中的「应用程序」文件夹。
 3. 推出 Folio 磁盘映像，从「应用程序」启动 Folio。
 
-如需在打开前校验文件，请同时下载 [SHA-256 校验文件](https://github.com/vvkis/Folio/releases/download/v1.0.4/Folio-1.0.4-macOS-arm64.dmg.sha256)，在下载目录执行以下命令。
+如需在打开前校验文件，请同时下载 [SHA-256 校验文件](https://github.com/vvkis/Folio/releases/download/v1.1.1/Folio-1.1.1-macOS-arm64.dmg.sha256)，在下载目录执行以下命令。
 
 ```sh
-shasum -a 256 -c Folio-1.0.4-macOS-arm64.dmg.sha256
+shasum -a 256 -c Folio-1.1.1-macOS-arm64.dmg.sha256
 ```
 
 应用仅做本地临时签名，未经 Apple 公证，macOS 可能阻止直接打开。也可以从源码构建。
