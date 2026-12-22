@@ -160,20 +160,20 @@ private func makeFolder() throws -> URL {
     try writer.truncate(atOffset: 16_777_216)
     try writer.close()
     try FileManager.default.linkItem(at: file, to: dir.appendingPathComponent("second"))
-    let total = try Walk.scan(dir.path, stopped: { false }, seed: { _, _ in })
+    let total = try Walk.scan(dir.path, stopped: { false }, seed: { _, _, _ in })
     let info = try FileManager.default.attributesOfItem(atPath: file.path)
     #expect(info[.size] as? Int == 16_777_216)
     #expect(total.bytes == 33_554_432)
     #expect(total.multipleLinks)
     #expect(total.disk == (try Local.list(Location(path: dir.path))).first?.allocated)
     try Data([1]).write(to: dir.appendingPathComponent(".placeholder.icloud"))
-    let partial = try Walk.scan(dir.path, stopped: { false }, seed: { _, _ in })
+    let partial = try Walk.scan(dir.path, stopped: { false }, seed: { _, _, _ in })
     #expect(partial.partial && partial.bytes == total.bytes)
     let denied = dir.appendingPathComponent("denied")
     try FileManager.default.createDirectory(at: denied, withIntermediateDirectories: false)
     try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: denied.path)
     defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: denied.path) }
-    let result = try Walk.scan(denied.path, stopped: { false }, seed: { _, _ in })
+    let result = try Walk.scan(denied.path, stopped: { false }, seed: { _, _, _ in })
     #expect(result.failure == "无权限")
 }
 

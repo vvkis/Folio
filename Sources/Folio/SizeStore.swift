@@ -6,7 +6,7 @@ import CoreServices
     struct Cached {
         let total: Total
         let time: TimeInterval
-        let identity: String?
+        let identity: String
         var stale = false
     }
     final class Job {
@@ -52,7 +52,7 @@ import CoreServices
 
     func cached(_ entry: Entry) -> Cached? {
         guard var value = cache[entry.location] else { return nil }
-        if let identity = value.identity, identity != entry.identity { return nil }
+        if value.identity != entry.identity { return nil }
         if ProcessInfo.processInfo.systemUptime - value.time >= lifetime { value.stale = true }
         return value
     }
@@ -61,7 +61,7 @@ import CoreServices
     func knownSize(_ hit: SearchHit) -> Total? {
         guard hit.folder, let identity = hit.folderIdentity,
               let value = cache[Location(path: hit.path)],
-              value.identity == nil || value.identity == identity,
+              value.identity == identity,
               !value.stale, value.total.failure == nil,
               ProcessInfo.processInfo.systemUptime - value.time < lifetime else { return nil }
         return value.total
@@ -128,7 +128,7 @@ import CoreServices
             let remote = job.remote
             let manual = job.manual
             job.task = Task.detached(priority: .background) {
-                var seeds = [String: Total]()
+                var seeds = [String: (total: Total, identity: String)]()
                 let total: Total?
                 do {
                     if let remote {
@@ -137,7 +137,7 @@ import CoreServices
                         total = Total(failure: "已断开")
                     } else {
                         total = try Walk.scan(key.path, manual: manual, stopped: { Task.isCancelled }) {
-                            if seeds.count < 100_000 { seeds[$0] = $1 }
+                            if seeds.count < 100_000 { seeds[$0] = ($1, $2) }
                         }
                     }
                 } catch { total = nil }
@@ -146,7 +146,7 @@ import CoreServices
         }
     }
 
-    private func finish(_ job: Job, _ result: Total?, _ seeds: [String: Total]) async {
+    private func finish(_ job: Job, _ result: Total?, _ seeds: [String: (total: Total, identity: String)]) async {
         defer {
             active -= 1
             pump()
@@ -161,8 +161,8 @@ import CoreServices
                     guard jobs[key] === job else { return }
                 }
                 let child = Location(path: pair.key)
-                if let known = cache[child], !known.stale, now - known.time < lifetime { continue }
-                put(Cached(total: pair.value, time: now, identity: nil), for: child)
+                if let known = cache[child], known.identity == pair.value.identity, !known.stale, now - known.time < lifetime { continue }
+                put(Cached(total: pair.value.total, time: now, identity: pair.value.identity), for: child)
             }
             if result.failure != "手动计算" {
                 put(Cached(total: result, time: now, identity: job.entry.identity), for: key)

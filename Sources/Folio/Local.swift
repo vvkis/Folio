@@ -21,7 +21,7 @@ enum Local {
         return entries
     }
     static func size(_ directory: Location, stopped: () -> Bool) throws -> Int64 {
-        let result = try Walk.scan(directory.path, stopped: stopped, seed: { _, _ in })
+        let result = try Walk.scan(directory.path, stopped: stopped, seed: { _, _, _ in })
         if let failure = result.failure { throw Problem(failure) }
         if result.partial { throw Problem("不完整") }
         return result.bytes

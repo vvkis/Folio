@@ -244,9 +244,8 @@ actor SearchIndex {
                 let children = try tracked(folder.path, by: .parent)
                 if !children.isEmpty {
                     let present = Set(entries.lazy.filter(\.folder).map { $0.location.path })
-                    for child in children where !present.contains(child.path) {
-                        try reconcile(child)
-                    }
+                    let missing = Set(children.map(\.path)).subtracting(present)
+                    try reconcile(missing)
                 }
                 try record(folder)
             }

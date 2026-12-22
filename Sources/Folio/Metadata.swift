@@ -138,7 +138,7 @@ enum Walk {
         var fs = statfs()
         return statfs(path, &fs) == 0 && fs.f_flags & UInt32(MNT_LOCAL) != 0
     }
-    static func scan(_ path: String, manual: Bool = false, stopped: () -> Bool, seed: (String, Total) -> Void)
+    static func scan(_ path: String, manual: Bool = false, stopped: () -> Bool, seed: (String, Total, String) -> Void)
         throws -> Total
     {
         var seen = Set<UInt64>()
@@ -185,8 +185,10 @@ enum Walk {
             for name in folders {
                 let child = dir + "/" + name
                 let value = try descend(child, depth + 1)
-                if depth < 2 && !value.multipleLinks { seed(child, value) }
                 sum.merge(value)
+            }
+            if (1...2).contains(depth), !sum.multipleLinks {
+                seed(dir, sum, "\(s.st_ino)-\(s.st_birthtimespec.tv_sec)-\(s.st_birthtimespec.tv_nsec)")
             }
             return sum
         }
