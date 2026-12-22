@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor final class SearchSession: ObservableObject {
+    @Published var revision = 0
     @Published var text: String
     @Published var results = [SearchHit]()
     @Published var selected: String?

@@ -180,9 +180,14 @@ struct SearchQuery {
 actor SearchIndex {
     let file: URL
     private var db: OpaquePointer?
-    init(file: URL = Preferences.support.appendingPathComponent("names.sqlite")) { self.file = file }
+    private(set) var policy: IndexPolicy
+    init(file: URL = Preferences.support.appendingPathComponent("names.sqlite"), policy: IndexPolicy = IndexPolicy()) {
+        self.file = file
+        self.policy = policy
+    }
+    func configure(_ value: IndexPolicy) { policy = value }
     deinit { sqlite3_close(db) }
-    private func open() throws {
+    func open() throws {
         if db != nil { return }
         try FileManager.default.createDirectory(
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
@@ -197,24 +202,28 @@ actor SearchIndex {
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS files(parent TEXT, name TEXT, folded TEXT, changed REAL, folder INTEGER,
               PRIMARY KEY(parent,name)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS directories(path TEXT PRIMARY KEY, parent TEXT, identity TEXT, reference TEXT);
+            CREATE INDEX IF NOT EXISTS by_parent ON directories(parent);
             CREATE INDEX IF NOT EXISTS by_name ON files(folded);
             """)
     }
-    private func exec(_ sql: String) throws {
+    func exec(_ sql: String) throws {
         if sqlite3_exec(db, sql, nil, nil, nil) != SQLITE_OK {
             throw Problem("无法更新索引 · " + String(cString: sqlite3_errmsg(db)))
         }
     }
-    private func statement(_ sql: String) throws -> OpaquePointer {
+    func statement(_ sql: String) throws -> OpaquePointer {
         var s: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &s, nil) == SQLITE_OK, let s else { throw Problem("索引查询失败") }
         return s
     }
-    private func bind(_ text: String, _ s: OpaquePointer, _ i: Int32) {
+    func bind(_ text: String, _ s: OpaquePointer, _ i: Int32) {
         sqlite3_bind_text(s, i, text, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
     }
-    func replace(_ folder: Location, _ entries: [Entry]) throws {
+    func replace(_ folder: Location, _ entries: [Entry], automatic: Bool = false) throws {
         guard folder.server == nil else { return }
+        let local = Walk.localVolume(folder.path)
+        guard policy.allows(folder, automatic: automatic, local: local) else { return }
         try open()
         let remove = try statement("DELETE FROM files WHERE parent=?")
         defer { sqlite3_finalize(remove) }
@@ -222,10 +231,21 @@ actor SearchIndex {
         defer { sqlite3_finalize(insert) }
         try exec("BEGIN IMMEDIATE")
         do {
+            if local {
+                let children = try tracked(folder.path, children: true)
+                if !children.isEmpty {
+                    let present = Set(entries.lazy.filter(\.folder).map { $0.location.path })
+                    for child in children where !present.contains(child.path) {
+                        try reconcile(child)
+                    }
+                }
+                try record(folder)
+            }
             bind(folder.path, remove, 1)
             guard sqlite3_step(remove) == SQLITE_DONE else { throw Problem("无法替换旧索引") }
             for entry in entries where entry.location.server == nil {
                 try Task.checkCancellation()
+                if entry.folder && policy.excludes(entry.location.path) { continue }
                 sqlite3_reset(insert)
                 bind(folder.path, insert, 1)
                 bind(entry.name, insert, 2)
@@ -262,7 +282,7 @@ actor SearchIndex {
             order = "CASE WHEN folded=? THEN 0 WHEN folded LIKE ? ESCAPE '!' THEN 1 ELSE 2 END, " + order
             bindings += [text, query.sqlPattern(text, fuzzy: false) + "%"]
         }
-        let s = try statement("SELECT parent,name FROM files" + filter + " ORDER BY " + order)
+        let s = try statement("SELECT parent,name,folder FROM files" + filter + " ORDER BY " + order)
         defer { sqlite3_finalize(s) }
         for (i, text) in bindings.enumerated() { bind(text, s, Int32(i + 1)) }
         var hits = [SearchHit]()
@@ -271,6 +291,7 @@ actor SearchIndex {
             let parent = String(cString: sqlite3_column_text(s, 0))
             let name = String(cString: sqlite3_column_text(s, 1))
             let path = (parent as NSString).appendingPathComponent(name)
+            if policy.excludes(sqlite3_column_int(s, 2) == 1 ? path : parent) { continue }
             if let hit = SearchHit(path: path, includeHidden: includeHidden), query.matches(hit, fuzzy: fuzzy) { hits.append(hit) }
         }
         return hits
@@ -278,7 +299,7 @@ actor SearchIndex {
 
     func clear() throws {
         try open()
-        try exec("DELETE FROM files; VACUUM")
+        try exec("DELETE FROM files; DELETE FROM directories; VACUUM")
     }
 
     nonisolated func build(_ root: Location, includeHidden: Bool = false, progress: @Sendable (Int, Int) -> Void) async throws {
@@ -287,8 +308,10 @@ actor SearchIndex {
         var skipped = 0
         while let folder = stack.popLast() {
             try Task.checkCancellation()
+            let rules = await policy
+            guard folder.server == nil, !rules.excludes(folder.path) else { skipped += 1; continue }
             let items: [Entry]
-            do { items = try Local.list(folder, includeHidden: includeHidden) } catch is CancellationError { throw CancellationError() } catch {
+            do { items = try Local.list(folder, includeHidden: includeHidden).filter { !$0.folder || !rules.excludes($0.location.path) } } catch is CancellationError { throw CancellationError() } catch {
                 skipped += 1
                 continue
             }

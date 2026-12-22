@@ -53,7 +53,7 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
     let sort = ToolbarGroup()
     var showHidden: Bool { preferences.showHidden == true }
     lazy var hiddenItem = ActionItem("显示隐藏文件", key: ".") { [weak self] in self?.toggleHidden() }
-    let searchIndex = SearchIndex()
+    lazy var searchIndex = SearchIndex(policy: preferences.indexPolicy ?? IndexPolicy())
     var fileDates = FileDates()
     var testMode = false
 
@@ -73,6 +73,7 @@ final class Browser: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSplitV
             }
         #endif
         preferences = sessionStore.load()
+        SizeStore.shared.observeMoves(for: searchIndex)
         setup()
         if let warning = sessionStore.warning {
             let alert = NSAlert()

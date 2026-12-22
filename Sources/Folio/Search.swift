@@ -9,7 +9,7 @@ struct SearchResults {
 }
 
 extension SearchIndex {
-    nonisolated static func systemHits(_ query: SearchQuery, fuzzy: Bool, includeHidden: Bool = false, scope: SearchQuery.NameScope = .any) async throws -> ([SearchHit], Bool) {
+    nonisolated static func systemHits(_ query: SearchQuery, fuzzy: Bool, includeHidden: Bool = false, scope: SearchQuery.NameScope = .any, policy: IndexPolicy = IndexPolicy()) async throws -> ([SearchHit], Bool) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
         process.arguments = ["-0", query.spotlight(fuzzy: fuzzy, scope: scope)]
@@ -34,7 +34,9 @@ extension SearchIndex {
                     let path = String(decoding: buffer[..<end], as: UTF8.self)
                     buffer.removeSubrange(...end)
                     checked += 1
-                    if let item = SearchHit(path: path, includeHidden: includeHidden), query.matches(item, fuzzy: fuzzy) { items.append(item) }
+                    if !policy.excludes((path as NSString).deletingLastPathComponent),
+                       let item = SearchHit(path: path, includeHidden: includeHidden),
+                       !item.folder || !policy.excludes(path), query.matches(item, fuzzy: fuzzy) { items.append(item) }
                     if items.count >= 600 || checked >= 12000 { return (items, true) }
                 }
             }
@@ -47,10 +49,11 @@ extension SearchIndex {
     }
     nonisolated func search(_ input: String, includeHidden: Bool = false) async throws -> SearchResults {
         let q = try SearchQuery(input)
+        let rules = await policy
         var warning: String?
         for fuzzy in [false, true] {
             try Task.checkCancellation()
-            async let system = Self.systemHits(q, fuzzy: fuzzy, includeHidden: includeHidden)
+            async let system = Self.systemHits(q, fuzzy: fuzzy, includeHidden: includeHidden, policy: rules)
             var items = [SearchHit]()
             var limited = false
             do { items = try await find(q, fuzzy: fuzzy, includeHidden: includeHidden) } catch { warning = error.localizedDescription }
@@ -64,7 +67,7 @@ extension SearchIndex {
                     for scope in [SearchQuery.NameScope.prefix, .whole] {
                         try Task.checkCancellation()
                         let (preferred, truncated) = try await Self.systemHits(
-                            q, fuzzy: false, includeHidden: includeHidden, scope: scope)
+                            q, fuzzy: false, includeHidden: includeHidden, scope: scope, policy: rules)
                         items += preferred.filter { seen.insert($0.path).inserted }
                         if !truncated { break }
                     }
@@ -84,7 +87,7 @@ extension SearchIndex {
 extension Browser {
     func indexDirectory(_ location: Location, _ entries: [Entry]) {
         guard !testMode && location.server == nil else { return }
-        Task(priority: .utility) { [searchIndex] in try? await searchIndex.replace(location, entries) }
+        Task(priority: .utility) { [searchIndex] in try? await searchIndex.replace(location, entries, automatic: true) }
     }
 }
 
@@ -187,7 +190,7 @@ extension Browser {
         .padding(16)
         .onChange(of: session.results.count) { _, _ in browser.layoutResults() }
         .onDisappear { job?.cancel() }
-        .task(id: "\(refresh)-\(browser.showHidden)-\(session.text)") {
+        .task(id: "\(session.revision)-\(refresh)-\(browser.showHidden)-\(session.text)") {
             session.results = []
             session.selected = nil
             summary = ""

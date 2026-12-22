@@ -12,7 +12,7 @@ extension Browser {
         guard window.attachedSheet == nil else { return }
         preview.dismiss()
         let view = SettingsView(
-            browser: self, pane: current, ssh: ssh, layout: preferences.layout, terminal: preferences.terminal,
+            browser: self, pane: current, section: ssh ? 2 : 0, layout: preferences.layout, terminal: preferences.terminal,
             options: current.options, servers: preferences.servers,
             rememberColumns: preferences.rememberColumns != false, fullDates: showsFullDates)
         let panel = NSWindow(contentViewController: NSHostingController(rootView: view))
@@ -112,7 +112,7 @@ extension Browser {
 @MainActor struct SettingsView: View {
     let browser: Browser
     let pane: Pane
-    @ViewState var ssh: Bool
+    @ViewState var section: Int
     @ViewState var layout: Int
     @ViewState var terminal: String
     @ViewState var options: Options
@@ -131,11 +131,14 @@ extension Browser {
                 Spacer()
                 SwiftUI.Button("完成") { browser.closeSettings() }.keyboardShortcut(.defaultAction)
             }
-            Picker("", selection: $ssh) {
-                Text("窗口与显示").tag(false)
-                Text("SSH 连接").tag(true)
+            Picker("", selection: $section) {
+                Text("窗口与显示").tag(0)
+                Text("搜索与索引").tag(1)
+                Text("SSH 连接").tag(2)
             }.pickerStyle(.segmented).labelsHidden()
-            if ssh { connections } else { appearance }
+            if section == 2 { connections }
+            else if section == 1 { IndexSettings(browser: browser, rules: browser.preferences.indexPolicy ?? IndexPolicy()) }
+            else { appearance }
         }
         .padding(20).frame(width: 500, height: 610)
         .onExitCommand { browser.closeSettings() }
@@ -345,5 +348,57 @@ extension Browser {
             try draft.validate()
             finish(draft, open)
         } catch { errorText = error.localizedDescription }
+    }
+}
+
+@MainActor private struct IndexSettings: View {
+    let browser: Browser
+    @ViewState var rules: IndexPolicy
+    @ViewState private var name = ""
+
+    private var candidate: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var valid: Bool {
+        !["", ".", ".."].contains(candidate) && !candidate.contains("/")
+            && !rules.excluded.contains { $0.caseInsensitiveCompare(candidate) == .orderedSame }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("排除的文件夹名称").font(.headline)
+            Text("所有文件夹搜索会略过这些同名目录及其内容，不区分大小写。当前文件夹筛选不受影响。")
+                .font(.callout).foregroundStyle(.secondary)
+            List(rules.excluded, id: \.self) { value in
+                HStack {
+                    Text(value).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    SwiftUI.Button { rules.excluded.removeAll { $0 == value } } label: {
+                        Image(systemName: "minus.circle")
+                    }.buttonStyle(.borderless).help("移除 \(value)")
+                }.padding(.vertical, 3)
+            }.clipShape(RoundedRectangle(cornerRadius: 8))
+            HStack {
+                TextField("文件夹名称，例如 build", text: $name)
+                    .onSubmit { add() }
+                SwiftUI.Button("添加") { add() }.disabled(!valid)
+                SwiftUI.Button("恢复默认列表") { rules.excluded = IndexPolicy().excluded }
+            }
+            Toggle("浏览时自动索引网络挂载目录", isOn: $rules.automaticNetwork)
+            Text("关闭后仍可手动添加网络目录。已有索引会保留，可在全局搜索的「索引」菜单中清除。SSH 目录始终不建索引。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(.vertical, 6)
+        .onChange(of: rules) { _, value in
+            browser.preferences.indexPolicy = value
+            browser.saveSoon()
+            Task {
+                await browser.searchIndex.configure(value)
+                browser.global?.revision += 1
+            }
+        }
+    }
+
+    private func add() {
+        guard valid else { return }
+        rules.excluded.append(candidate)
+        name = ""
     }
 }

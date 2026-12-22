@@ -156,6 +156,7 @@ struct Preferences: Codable {
     var rememberColumns: Bool?
     var fullDates: Bool?
     var showHidden: Bool?
+    var indexPolicy: IndexPolicy?
 
     func columns(at location: Location) -> ListLayout {
         if rememberColumns != false, let folderLayouts, !folderLayouts.isEmpty {

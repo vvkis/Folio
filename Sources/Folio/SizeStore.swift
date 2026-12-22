@@ -208,6 +208,13 @@ import CoreServices
     }
 
     // File-level events also cover closed subtrees while their totals remain cached.
+    // Share the file event stream even if automatic size calculation is off.
+    private weak var directoryIndex: SearchIndex?
+    func observeMoves(for index: SearchIndex) {
+        directoryIndex = index
+        startEvents()
+    }
+
     private func startEvents() {
         guard stream == nil else { return }
         _ = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] timer in
@@ -233,6 +240,7 @@ import CoreServices
                 let scopes = EventScopes.shared.snapshot()
                 var changes = Set<Location>()
                 var removed = Set<Location>()
+                var moved = Set<String>()
                 var reset = false
                 for i in 0..<count {
                     let f = Int(flags[i])
@@ -243,6 +251,10 @@ import CoreServices
                         reset = true
                     }
                     let name = names[i]
+                    if f & kFSEventStreamEventFlagItemIsDir != 0,
+                       f & (kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemRemoved) != 0 {
+                        moved.insert(name)
+                    }
                     guard
                         scopes.contains("/") || scopes.contains(EventScopes.prefix(name))
                             || (f & kFSEventStreamEventFlagItemIsDir != 0 && name.split(separator: "/").count < 3)
@@ -254,6 +266,12 @@ import CoreServices
                         if f & (kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemRemoved) != 0 {
                             removed.insert(loc)
                         }
+                    }
+                }
+                if !moved.isEmpty {
+                    let paths = moved
+                    Task { @MainActor in
+                        try? await SizeStore.shared.directoryIndex?.directoryEvents(paths)
                     }
                 }
                 if changes.isEmpty && !reset { return }
