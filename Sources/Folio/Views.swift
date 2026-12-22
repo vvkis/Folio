@@ -157,7 +157,7 @@ extension Pane: NSOutlineViewDelegate, NSOutlineViewDataSource, NSCollectionView
         caption.stringValue = ""
         guard let node = selected else { return }
         thumbnail = Thumbnail(node.entry, 800, in: gallery)
-        caption.stringValue = node.entry.name + (options.sizes ? "  ·  " + sizeText(node) : "")
+        caption.showName(node.entry.name, query: query, suffix: options.sizes ? "  ·  " + sizeText(node) : "")
     }
 
     func updateColumns() {
@@ -285,7 +285,7 @@ extension Pane: NSOutlineViewDelegate, NSOutlineViewDataSource, NSCollectionView
         if id.rawValue == Field.name.rawValue {
             let view = list.makeView(withIdentifier: id, owner: self) as? FileCell ?? FileCell(frame: .zero)
             view.identifier = id
-            view.show(node)
+            view.show(node, query: query)
             return view
         }
         let view = list.makeView(withIdentifier: id, owner: self) as? DetailCell ?? DetailCell(frame: .zero)

@@ -100,6 +100,8 @@ extension Browser {
         ("文件夹", "folder:"), ("图片", "type:image"), ("PDF", "ext:pdf"),
         ("大于 10 MB", "size:>10mb"), ("最近 7 天", "dm:7d"),
     ]
+    @ViewState private var terms = [String]()
+    @ViewState private var similar = false
     @ViewState private var summary = ""
     @ViewState private var indexing = ""
     @ViewState private var job: Task<Void, Never>?
@@ -142,11 +144,14 @@ extension Browser {
                         Image(systemName: item.folder ? "folder.fill" : "doc").foregroundStyle(
                             item.folder ? Color.blue : .secondary)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(item.name).fontWeight(.medium)
+                            Text(SearchHighlight.title(item.name, terms: terms, fuzzy: similar)).fontWeight(.medium)
                             Text(item.parent).font(.caption).foregroundStyle(.secondary)
                         }.lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        if let bytes = item.bytes {
+                        if let total = SizeStore.shared.knownSize(item) {
+                            Text((total.partial ? "≥ " : "") + ByteCountFormatter.string(fromByteCount: total.bytes, countStyle: .decimal))
+                                .font(.caption).help(total.partial ? "缓存的部分统计" : "缓存的文件夹大小")
+                        } else if let bytes = item.bytes {
                             Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).font(.caption)
                         }
                         if let modified = item.modified {
@@ -201,6 +206,8 @@ extension Browser {
                 try await Task.sleep(nanoseconds: 180_000_000)
                 let found = try await browser.searchIndex.search(raw, includeHidden: browser.showHidden)
                 try Task.checkCancellation()
+                terms = try SearchQuery(raw).terms
+                similar = found.similar
                 session.results = found.items
                 session.selected = found.items.first?.path
                 summary =

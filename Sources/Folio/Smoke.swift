@@ -19,6 +19,48 @@
             snapshot(canvas, "window")
             let p = current
             check(p.online && p.list.numberOfRows > 0, "local listing")
+            if CommandLine.arguments.contains("--check-search") {
+                focus(2)
+                let folder = current.here
+                let sample = folder.child("finder-design.md")
+                let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: scratch) }
+                searchIndex = SearchIndex(file: scratch.appendingPathComponent("test.sqlite"))
+                do { try await searchIndex.replace(folder, Local.list(folder)) }
+                catch { check(false, error.localizedDescription) }
+                beginSearch(all: false)
+                search.stringValue = "DESIGN"
+                applySearch()
+                await pause()
+                let cell = current.list.view(atColumn: 0, row: 0, makeIfNecessary: true) as? FileCell
+                let label = cell?.text.attributedStringValue
+                check(current.visible.count == 2 && label?.attribute(.backgroundColor, at: 7, effectiveRange: nil) != nil,
+                      "local filter highlights matched characters")
+                snapshot(canvas, "filter-highlight")
+                globalSearch()
+                search.stringValue = "finder-design ext:md"
+                applySearch()
+                for _ in 0..<40 where global?.results.isEmpty == true { await pause(100) }
+                check(global?.results.filter { $0.path == sample.path }.count == 1, "merged search shows one sample")
+                snapshot(canvas, "global-highlight")
+                endSearch()
+                settings()
+                await pause()
+                if let body = settingsWindow?.contentView {
+                    let point = NSPoint(x: body.bounds.midX, y: body.isFlipped ? 66 : body.bounds.height - 66)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        let event = NSEvent.mouseEvent(with: type, location: body.convert(point, to: nil), modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: settingsWindow!.windowNumber,
+                            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                        NSApp.postEvent(event, atStart: false)
+                    }
+                    await pause()
+                    snapshot(body, "index-settings")
+                }
+                closeSettings()
+                NSApp.terminate(nil)
+                return
+            }
             if CommandLine.arguments.contains("--check-space") {
                 focus(2)
                 let docs = current

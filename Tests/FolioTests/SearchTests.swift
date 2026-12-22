@@ -122,3 +122,37 @@ private struct Fixture {
     }
     Issue.record("No FSEvents rename received for an indexed directory")
 }
+
+@Test func highlightingRespectsNameAndFuzzyTerms() throws {
+    let name = "📂Report_设计_report.pdf"
+    let query = try SearchQuery("report 设计 ext:pdf")
+    let spans = SearchHighlight.ranges(name, terms: query.terms, fuzzy: false)
+    #expect(spans.map { (name as NSString).substring(with: $0) } == ["Report", "report", "设计"])
+    let fuzzy = SearchHighlight.ranges(name, terms: ["rpt"], fuzzy: true)
+    #expect(fuzzy.map { (name as NSString).substring(with: $0) } == ["R", "p", "t"])
+    #expect(SearchHighlight.ranges(name, terms: ["rpt"], fuzzy: false).isEmpty)
+    #expect(SearchHighlight.ranges(name, terms: ["rpz"], fuzzy: true).isEmpty)
+    #expect(String(SearchHighlight.title(name, terms: query.terms, fuzzy: false).characters) == name)
+}
+
+@Test @MainActor func searchReadsOnlyValidCachedSizes() async throws {
+    let f = Fixture()
+    defer { f.clean() }
+    try f.write("folder/data")
+    let entry = try #require(Local.list(f.root).first)
+    let hit = try #require(SearchHit(path: entry.location.path))
+    let store = SizeStore()
+    #expect(store.knownSize(hit) == nil && store.scans == 0)
+    let owner = NSObject()
+    await withCheckedContinuation { continuation in
+        store.request(entry, owner: ObjectIdentifier(owner), priority: 1, remote: nil, manual: false) { _ in
+            continuation.resume()
+        }
+    }
+    #expect(store.knownSize(hit)?.bytes == 1)
+    store.lifetime = 0
+    #expect(store.knownSize(hit) == nil)
+    store.lifetime = 600
+    store.invalidate([entry.location])
+    #expect(store.knownSize(hit) == nil && store.scans == 1)
+}

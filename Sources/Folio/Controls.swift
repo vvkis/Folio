@@ -118,9 +118,9 @@ final class FileCell: NSTableCellView {
         icon.box(0, (bounds.height - edge) / 2, edge, edge)
         text.box(edge + 6, floor((bounds.height - 17) / 2), bounds.width - edge - 7, 17)
     }
-    func show(_ node: Node) {
+    func show(_ node: Node, query: String) {
         icon.alphaValue = node.entry.hidden ? 0.5 : 1
-        text.stringValue = node.entry.name
+        text.showName(node.entry.name, query: query)
         toolTip = node.entry.name
         preview = Thumbnail(node.entry, 32, in: icon)
     }
@@ -157,7 +157,7 @@ final class Tile: NSCollectionViewItem {
         name.isHidden = strip
         sizeLabel.isHidden = !pane.options.sizes || strip
         icon.alphaValue = node.entry.hidden ? 0.5 : 1
-        name.stringValue = node.entry.name
+        name.showName(node.entry.name, query: pane.query)
         view.toolTip = node.entry.name
         if !sizeLabel.isHidden { sizeLabel.stringValue = pane.sizeText(node) }
         preview = Thumbnail(node.entry, edge, in: icon)
@@ -195,7 +195,7 @@ final class Tile: NSCollectionViewItem {
         let id = NSUserInterfaceItemIdentifier("branch")
         let view = table.makeView(withIdentifier: id, owner: self) as? FileCell ?? FileCell(frame: .zero)
         view.identifier = id
-        view.show(items[row])
+        view.show(items[row], query: directory == pane?.here ? pane?.query ?? "" : "")
         return view
     }
     func tableViewSelectionDidChange(_ notification: Notification) {

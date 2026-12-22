@@ -4,6 +4,7 @@ import SQLite3
 struct SearchHit: Identifiable, Hashable {
     let path: String
     let folder: Bool
+    let folderIdentity: String?
     let bytes: Int64?
     let modified: Date?
     var id: String { path }
@@ -13,6 +14,7 @@ struct SearchHit: Identifiable, Hashable {
     init(_ entry: Entry) {
         path = entry.location.path
         folder = entry.folder
+        folderIdentity = folder ? entry.identity : nil
         bytes = entry.bytes
         modified = entry.modified
     }
@@ -28,6 +30,12 @@ struct SearchHit: Identifiable, Hashable {
         else { return nil }
         self.path = path
         folder = v.isDirectory == true && v.isPackage != true && v.isSymbolicLink != true
+        var info = stat()
+        if folder && lstat(path, &info) == 0 {
+            folderIdentity = "\(info.st_ino)-\(info.st_birthtimespec.tv_sec)-\(info.st_birthtimespec.tv_nsec)"
+        } else {
+            folderIdentity = nil
+        }
         bytes = folder ? nil : v.fileSize.map(Int64.init)
         modified = v.contentModificationDate
     }

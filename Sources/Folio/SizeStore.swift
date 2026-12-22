@@ -57,6 +57,16 @@ import CoreServices
         return value
     }
 
+    // Search results must never schedule walks, even for visible rows.
+    func knownSize(_ hit: SearchHit) -> Total? {
+        guard hit.folder, let identity = hit.folderIdentity,
+              let value = cache[Location(path: hit.path)],
+              value.identity == nil || value.identity == identity,
+              !value.stale, value.total.failure == nil,
+              ProcessInfo.processInfo.systemUptime - value.time < lifetime else { return nil }
+        return value.total
+    }
+
     func request(
         _ e: Entry, owner: ObjectIdentifier, priority: Int, remote: SFTP?, manual: Bool,
         done: @escaping (Total?) -> Void
