@@ -211,6 +211,7 @@ actor SearchIndex {
             CREATE TABLE IF NOT EXISTS files(parent TEXT, name TEXT, folded TEXT, changed REAL, folder INTEGER,
               PRIMARY KEY(parent,name)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS directories(path TEXT PRIMARY KEY, parent TEXT, identity TEXT, reference TEXT);
+            CREATE INDEX IF NOT EXISTS directory_identity ON directories(identity);
             CREATE INDEX IF NOT EXISTS by_parent ON directories(parent);
             CREATE INDEX IF NOT EXISTS by_name ON files(folded);
             """)
@@ -240,7 +241,7 @@ actor SearchIndex {
         try exec("BEGIN IMMEDIATE")
         do {
             if local {
-                let children = try tracked(folder.path, children: true)
+                let children = try tracked(folder.path, by: .parent)
                 if !children.isEmpty {
                     let present = Set(entries.lazy.filter(\.folder).map { $0.location.path })
                     for child in children where !present.contains(child.path) {
@@ -253,7 +254,7 @@ actor SearchIndex {
             guard sqlite3_step(remove) == SQLITE_DONE else { throw Problem("无法替换旧索引") }
             for entry in entries where entry.location.server == nil {
                 try Task.checkCancellation()
-                if entry.folder && policy.excludes(entry.location.path) { continue }
+                if entry.folder && policy.excludesName(entry.name) { continue }
                 sqlite3_reset(insert)
                 bind(folder.path, insert, 1)
                 bind(entry.name, insert, 2)
@@ -319,7 +320,7 @@ actor SearchIndex {
             let rules = await policy
             guard folder.server == nil, !rules.excludes(folder.path) else { skipped += 1; continue }
             let items: [Entry]
-            do { items = try Local.list(folder, includeHidden: includeHidden).filter { !$0.folder || !rules.excludes($0.location.path) } } catch is CancellationError { throw CancellationError() } catch {
+            do { items = try Local.list(folder, includeHidden: includeHidden).filter { !$0.folder || !rules.excludesName($0.name) } } catch is CancellationError { throw CancellationError() } catch {
                 skipped += 1
                 continue
             }

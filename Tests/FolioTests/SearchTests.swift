@@ -156,3 +156,25 @@ private struct Fixture {
     store.invalidate([entry.location])
     #expect(store.knownSize(hit) == nil && store.scans == 1)
 }
+
+@Test func destinationOpenedBeforeMoveNotification() async throws {
+    let f = Fixture()
+    defer { f.clean() }
+    let index = f.index
+    try f.write("Old/inner/child.txt")
+    try await index.build(f.root) { _, _ in }
+    let old = f.root.child("Old")
+    let renamed = f.root.child("renamed")
+    try FileManager.default.moveItem(at: old.url, to: renamed.url)
+    // A new pane may list the destination before the coalesced event arrives.
+    try await index.replace(renamed, Local.list(renamed))
+    try await index.directoryEvents([old.path])
+    let q = try SearchQuery("child.txt")
+    let hits = try await index.find(q, fuzzy: false)
+    #expect(hits.map(\.path) == [renamed.child("inner/child.txt").path])
+    let lower = f.root.child("RENAMED")
+    try FileManager.default.moveItem(at: renamed.url, to: lower.url)
+    try await index.replace(f.root, Local.list(f.root))
+    let updated = try await index.find(q, fuzzy: false)
+    #expect(updated.map(\.path) == [lower.child("inner/child.txt").path])
+}

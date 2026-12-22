@@ -5,10 +5,12 @@ struct IndexPolicy: Codable, Equatable {
     var excluded = [".git", "node_modules", ".build", "DerivedData"]
     var automaticNetwork = false
 
+    func excludesName(_ name: String) -> Bool {
+        excluded.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
     func excludes(_ path: String) -> Bool {
-        path.split(separator: "/").contains { component in
-            excluded.contains { $0.caseInsensitiveCompare(String(component)) == .orderedSame }
-        }
+        path.split(separator: "/").contains { excludesName(String($0)) }
     }
 
     func allows(_ folder: Location, automatic: Bool, local: Bool) -> Bool {
@@ -49,13 +51,18 @@ extension SearchIndex {
         guard folder.path != "/", let identity = FolderRecord.identity(folder.path),
               let ref = CFURLCreateFileReferenceURL(nil, folder.url as NSURL, nil)?.takeRetainedValue()
         else { return }
+        // The destination can be opened before FSEvents reports the old path.
+        for old in try tracked(identity, by: .identity) where old.path != folder.path {
+            try reconcile(old)
+        }
         try run("INSERT OR REPLACE INTO directories(path,parent,identity,reference) VALUES(?,?,?,?)",
                 [folder.path, folder.parent.path, identity, CFURLGetString(ref) as String])
     }
 
-    func tracked(_ key: String, children: Bool) throws -> [FolderRecord] {
-        let field = children ? "parent" : "path"
-        let s = try statement("SELECT path,identity,reference FROM directories WHERE \(field)=?")
+    enum DirectoryKey: String { case path, parent, identity }
+
+    func tracked(_ key: String, by field: DirectoryKey) throws -> [FolderRecord] {
+        let s = try statement("SELECT path,identity,reference FROM directories WHERE \(field.rawValue)=?")
         defer { sqlite3_finalize(s) }
         bind(key, s, 1)
         var result = [FolderRecord]()
@@ -77,21 +84,25 @@ extension SearchIndex {
     func reconcile(_ old: FolderRecord) throws {
         let path = old.path
         var status = stat()
-        if lstat(path, &status) == 0 {
-            if FolderRecord.identity(path) == old.identity { return }
-        } else if errno != ENOENT && errno != ENOTDIR {
+        let exists = lstat(path, &status) == 0
+        if !exists && errno != ENOENT && errno != ENOTDIR {
             return // A temporarily inaccessible folder isn't a deletion.
+        }
+        let resolved = old.destination
+        if exists && FolderRecord.identity(path) == old.identity {
+            // Case-only renames on the default APFS volume still resolve at the old spelling.
+            guard let resolved, resolved != path, resolved.caseInsensitiveCompare(path) == .orderedSame else { return }
         }
         let source = Location(path: path)
         try run("DELETE FROM files WHERE parent=? AND name=? AND folder=1",
                 [source.parent.path, (path as NSString).lastPathComponent])
-        guard let target = old.destination, target != path, !policy.excludes(target),
+        guard let target = resolved, target != path, !policy.excludes(target),
               !(target as NSString).pathComponents.contains(".Trash") else {
             try removeTree(path)
             return
         }
         let destination = Location(path: target)
-        if try tracked(target, children: false).first?.identity == old.identity {
+        if try tracked(target, by: .path).first?.identity == old.identity {
             try removeTree(path)
             return
         }
@@ -118,7 +129,7 @@ extension SearchIndex {
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         try open()
         for path in paths {
-            guard let record = try tracked(path, children: false).first else { continue }
+            guard let record = try tracked(path, by: .path).first else { continue }
             try exec("BEGIN IMMEDIATE")
             do {
                 try reconcile(record)
